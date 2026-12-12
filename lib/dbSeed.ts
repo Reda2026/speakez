@@ -173,6 +173,16 @@ function previousLocalDateKey(dateKey: string): string {
   return localDateKey(prev);
 }
 
+/** Local wall-clock timestamp (no UTC `Z`) so day filters match the device timezone. */
+function localPracticeTimestamp(date = new Date()): string {
+  const day = localDateKey(date);
+  const h = String(date.getHours()).padStart(2, '0');
+  const min = String(date.getMinutes()).padStart(2, '0');
+  const s = String(date.getSeconds()).padStart(2, '0');
+  const ms = String(date.getMilliseconds()).padStart(3, '0');
+  return `${day}T${h}:${min}:${s}.${ms}`;
+}
+
 export async function getDatabase(): Promise<SQLite.SQLiteDatabase> {
   if (!dbInstance) {
     dbInstance = await SQLite.openDatabaseAsync('speakez_offline.db');
@@ -291,12 +301,12 @@ export async function getPracticeStats(): Promise<PracticeStats> {
 export async function logPhrasePractice(phraseId: string): Promise<PracticeStats> {
   const db = await getDatabase();
   const today = localDateKey();
-  const nowIso = new Date().toISOString();
+  const practicedAt = localPracticeTimestamp();
 
   await db.withTransactionAsync(async () => {
     await db.runAsync(
       `INSERT INTO practice_log (phrase_id, practiced_at) VALUES (?, ?);`,
-      [phraseId, nowIso]
+      [phraseId, practicedAt]
     );
 
     const lastMeta = await db.getFirstAsync<{ value: string }>(

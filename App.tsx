@@ -67,10 +67,36 @@ function SpeakEZApp() {
   const [feedback, setFeedback] = useState<string | null>(null);
 
   const recordingRef = useRef<Audio.Recording | null>(null);
+  const isFinalizingRecordingRef = useRef<boolean>(false);
+  const feedbackSessionRef = useRef<number>(0);
   const meteredSamplesRef = useRef<number[]>([]);
   const currentSoundRef = useRef<Audio.Sound | null>(null);
   const learnerSoundRef = useRef<Audio.Sound | null>(null);
   const isAudioBusyRef = useRef<boolean>(false);
+  const [isFinalizingRecording, setIsFinalizingRecording] = useState<boolean>(false);
+
+  const invalidateFeedbackSession = useCallback(() => {
+    feedbackSessionRef.current += 1;
+  }, []);
+
+  const unloadActiveSounds = useCallback(async () => {
+    if (currentSoundRef.current) {
+      await currentSoundRef.current.unloadAsync().catch(() => {});
+      currentSoundRef.current = null;
+    }
+    if (learnerSoundRef.current) {
+      await learnerSoundRef.current.unloadAsync().catch(() => {});
+      learnerSoundRef.current = null;
+      setIsPlayingLearnerAudio(false);
+    }
+    Speech.stop();
+  }, []);
+
+  const interruptAllPlayback = useCallback(async () => {
+    isAudioBusyRef.current = false;
+    setIsPlayingAudio(false);
+    await unloadActiveSounds();
+  }, [unloadActiveSounds]);
 
   const nativeWaveform = useMemo(() => [30, 60, 45, 90, 75, 100, 50, 85, 40, 65, 80, 35], []);
   const [learnerWaveform, setLearnerWaveform] = useState<number[]>([]);
@@ -168,6 +194,7 @@ function SpeakEZApp() {
       if (filteredPhrases.length === 0) return;
       Haptics.selectionAsync();
       setStep(1);
+      invalidateFeedbackSession();
       setFeedback(null);
       setLearnerWaveform([]);
       setLearnerAudioUri(null);
@@ -176,20 +203,11 @@ function SpeakEZApp() {
         recordingRef.current.stopAndUnloadAsync().catch(() => {});
         recordingRef.current = null;
         setIsRecording(false);
+        isFinalizingRecordingRef.current = false;
+        setIsFinalizingRecording(false);
       }
 
-      if (currentSoundRef.current) {
-        currentSoundRef.current.unloadAsync().catch(() => {});
-        currentSoundRef.current = null;
-        setIsPlayingAudio(false);
-      }
-
-      if (learnerSoundRef.current) {
-        learnerSoundRef.current.unloadAsync().catch(() => {});
-        learnerSoundRef.current = null;
-        setIsPlayingLearnerAudio(false);
-      }
-      Speech.stop();
+      interruptAllPlayback();
 
       if (direction === 'next') {
         setCurrentIndex((prev) => (prev + 1) % filteredPhrases.length);
@@ -197,21 +215,12 @@ function SpeakEZApp() {
         setCurrentIndex((prev) => (prev - 1 + filteredPhrases.length) % filteredPhrases.length);
       }
     },
-    [filteredPhrases.length]
+    [filteredPhrases.length, invalidateFeedbackSession, interruptAllPlayback]
   );
 
   const stopActivePlayback = useCallback(async () => {
-    if (currentSoundRef.current) {
-      await currentSoundRef.current.unloadAsync().catch(() => {});
-      currentSoundRef.current = null;
-    }
-    if (learnerSoundRef.current) {
-      await learnerSoundRef.current.unloadAsync().catch(() => {});
-      learnerSoundRef.current = null;
-      setIsPlayingLearnerAudio(false);
-    }
-    Speech.stop();
-  }, []);
+    await unloadActiveSounds();
+  }, [unloadActiveSounds]);
 
   const playSpokenAudio = useCallback(
     async (phraseId: string, spokenText: string, speed: 'fast' | 'slow'): Promise<void> => {
@@ -229,7 +238,7 @@ function SpeakEZApp() {
         await stopActivePlayback();
 
         const localSource = await resolvePhraseAudio(phraseId, speed);
-        const rate = speed === 'slow' ? 0.75 : 1.0;
+        const rate = localSource ? 1.0 : speed === 'slow' ? 0.75 : 1.0;
 
         if (localSource) {
           await Audio.setAudioModeAsync({
@@ -245,12 +254,22 @@ function SpeakEZApp() {
           currentSoundRef.current = sound;
 
           await new Promise<void>((resolve) => {
-            sound.setOnPlaybackStatusUpdate((status) => {
-              if (status.isLoaded && status.didJustFinish) {
-                sound.unloadAsync().catch(() => {});
+            const finish = () => {
+              sound.setOnPlaybackStatusUpdate(null);
+              sound.unloadAsync().catch(() => {});
+              if (currentSoundRef.current === sound) {
                 currentSoundRef.current = null;
-                release();
-                resolve();
+              }
+              release();
+              resolve();
+            };
+            sound.setOnPlaybackStatusUpdate((status) => {
+              if (!status.isLoaded) {
+                finish();
+                return;
+              }
+              if (status.didJustFinish) {
+                finish();
               }
             });
           });
@@ -328,12 +347,22 @@ function SpeakEZApp() {
       learnerSoundRef.current = sound;
 
       await new Promise<void>((resolve) => {
-        sound.setOnPlaybackStatusUpdate((status) => {
-          if (status.isLoaded && status.didJustFinish) {
-            sound.unloadAsync().catch(() => {});
+        const finish = () => {
+          sound.setOnPlaybackStatusUpdate(null);
+          sound.unloadAsync().catch(() => {});
+          if (learnerSoundRef.current === sound) {
             learnerSoundRef.current = null;
-            setIsPlayingLearnerAudio(false);
-            resolve();
+          }
+          setIsPlayingLearnerAudio(false);
+          resolve();
+        };
+        sound.setOnPlaybackStatusUpdate((status) => {
+          if (!status.isLoaded) {
+            finish();
+            return;
+          }
+          if (status.didJustFinish) {
+            finish();
           }
         });
       });
@@ -430,7 +459,9 @@ function SpeakEZApp() {
 
   // 9. Recording Lifecycle with Real Audio Metering
   async function startRecording() {
+    if (isFinalizingRecordingRef.current) return;
     try {
+      invalidateFeedbackSession();
       await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
       const permission = await Audio.requestPermissionsAsync();
       if (permission.status !== 'granted') {
@@ -438,17 +469,7 @@ function SpeakEZApp() {
         return;
       }
 
-      if (currentSoundRef.current) {
-        await currentSoundRef.current.unloadAsync().catch(() => {});
-        currentSoundRef.current = null;
-        setIsPlayingAudio(false);
-      }
-      if (learnerSoundRef.current) {
-        await learnerSoundRef.current.unloadAsync().catch(() => {});
-        learnerSoundRef.current = null;
-        setIsPlayingLearnerAudio(false);
-      }
-      Speech.stop();
+      await interruptAllPlayback();
 
       await Audio.setAudioModeAsync({
         allowsRecordingIOS: true,
@@ -485,11 +506,15 @@ function SpeakEZApp() {
   }
 
   async function stopRecording() {
+    const activeRecording = recordingRef.current;
+    if (!activeRecording || isFinalizingRecordingRef.current) return;
+
+    isFinalizingRecordingRef.current = true;
+    setIsFinalizingRecording(true);
+    const feedbackSession = feedbackSessionRef.current;
+
     try {
       await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      setIsRecording(false);
-      const activeRecording = recordingRef.current;
-      if (!activeRecording) return;
 
       await activeRecording.stopAndUnloadAsync();
       const uri = activeRecording.getURI();
@@ -497,6 +522,7 @@ function SpeakEZApp() {
 
       await Audio.setAudioModeAsync({ allowsRecordingIOS: false });
       recordingRef.current = null;
+      setIsRecording(false);
 
       // Downsample real metered audio into 12 visual bars (or fallback if simulator has no mic input)
       const samples = meteredSamplesRef.current;
@@ -524,21 +550,32 @@ function SpeakEZApp() {
 
       const rhythmFeedback = `Rhythm check (mic levels only, not pronunciation): ${rhythmNote} Use "Shadow compare" to hear model then you.`;
 
-      if (uri && currentPhrase) {
-        const expectedSpeech = getPhraseVariant(currentPhrase, tone as PhraseTone);
-        const cloudAssessment = await assessPronunciationFromRecording(uri, expectedSpeech);
-        if (cloudAssessment) {
+      if (uri && currentPhrase && feedbackSession === feedbackSessionRef.current) {
+        const expectedVariants = [
+          currentPhrase.written,
+          currentPhrase.formal,
+          currentPhrase.workplace,
+          currentPhrase.spoken,
+          getPhraseVariant(currentPhrase, tone as PhraseTone),
+        ];
+        const cloudAssessment = await assessPronunciationFromRecording(uri, expectedVariants);
+        if (cloudAssessment && feedbackSession === feedbackSessionRef.current) {
           setFeedback(cloudAssessment.feedback);
           return;
         }
       }
 
-      const asrHint = isCloudAsrConfigured()
-        ? ' Cloud scoring unavailable — using rhythm check.'
-        : '';
-      setFeedback(`${rhythmFeedback}${asrHint}`);
+      if (feedbackSession === feedbackSessionRef.current) {
+        const asrHint = isCloudAsrConfigured()
+          ? ' Cloud scoring unavailable — using rhythm check.'
+          : '';
+        setFeedback(`${rhythmFeedback}${asrHint}`);
+      }
     } catch (err) {
       console.error('Failed to stop recording:', err);
+    } finally {
+      isFinalizingRecordingRef.current = false;
+      setIsFinalizingRecording(false);
     }
   }
 
@@ -892,16 +929,29 @@ function SpeakEZApp() {
                     {/* Microphone Action Button */}
                     <TouchableOpacity
                       onPress={isRecording ? stopRecording : startRecording}
-                      style={[styles.micBtn, isRecording && styles.micBtnActive]}
+                      disabled={isFinalizingRecording}
+                      style={[styles.micBtn, (isRecording || isFinalizingRecording) && styles.micBtnActive]}
                       accessibilityRole="button"
-                      accessibilityLabel={isRecording ? 'Stop recording' : 'Start recording your voice'}
-                      accessibilityState={{ busy: isRecording }}
+                      accessibilityLabel={
+                        isFinalizingRecording
+                          ? 'Processing recording'
+                          : isRecording
+                            ? 'Stop recording'
+                            : 'Start recording your voice'
+                      }
+                      accessibilityState={{ busy: isRecording || isFinalizingRecording }}
                     >
-                      {isRecording ? <Square color="#ffffff" size={28} /> : <Mic color="#ffffff" size={32} />}
+                      {isFinalizingRecording ? (
+                        <ActivityIndicator color="#ffffff" />
+                      ) : isRecording ? (
+                        <Square color="#ffffff" size={28} />
+                      ) : (
+                        <Mic color="#ffffff" size={32} />
+                      )}
                     </TouchableOpacity>
 
                     {/* Self-Correction Loop: Play User Audio */}
-                    {learnerAudioUri && !isRecording && (
+                    {learnerAudioUri && !isRecording && !isFinalizingRecording && (
                       <View style={styles.selfCompareRow}>
                         <TouchableOpacity
                           style={styles.playbackBtn}

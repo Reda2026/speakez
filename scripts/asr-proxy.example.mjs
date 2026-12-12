@@ -14,6 +14,8 @@ import express from 'express';
 import multer from 'multer';
 import OpenAI from 'openai';
 import fs from 'fs';
+import path from 'path';
+import os from 'os';
 
 const port = Number(process.env.PORT || 8787);
 const apiKey = process.env.OPENAI_API_KEY;
@@ -24,7 +26,15 @@ if (!apiKey) {
 }
 
 const openai = new OpenAI({ apiKey });
-const upload = multer({ dest: '/tmp' });
+const upload = multer({
+  storage: multer.diskStorage({
+    destination: os.tmpdir(),
+    filename: (_req, file, cb) => {
+      const ext = path.extname(file.originalname || '') || '.m4a';
+      cb(null, `speakez-${Date.now()}${ext}`);
+    },
+  }),
+});
 const app = express();
 
 app.get('/health', (_req, res) => {

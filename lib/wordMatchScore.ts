@@ -22,6 +22,10 @@ export interface WordMatchResult {
 }
 
 export function scoreWordMatch(expectedPhrase: string, transcript: string): WordMatchResult {
+  return scoreWordMatchAgainstOne(expectedPhrase, transcript);
+}
+
+function scoreWordMatchAgainstOne(expectedPhrase: string, transcript: string): WordMatchResult {
   const expected = tokenize(expectedPhrase);
   const spoken = tokenize(transcript);
 
@@ -62,6 +66,22 @@ export function scoreWordMatch(expectedPhrase: string, transcript: string): Word
     transcript: transcript.trim(),
     missingWords,
   };
+}
+
+/** Picks the best score among phrasing variants (e.g. written vs casual reductions). */
+export function scoreWordMatchBest(expectedPhrases: string[], transcript: string): WordMatchResult {
+  const unique = [...new Set(expectedPhrases.map((p) => p.trim()).filter(Boolean))];
+  if (unique.length === 0) {
+    return scoreWordMatchAgainstOne('', transcript);
+  }
+  let best = scoreWordMatchAgainstOne(unique[0], transcript);
+  for (let i = 1; i < unique.length; i++) {
+    const next = scoreWordMatchAgainstOne(unique[i], transcript);
+    if (next.scorePercent > best.scorePercent) {
+      best = next;
+    }
+  }
+  return best;
 }
 
 export function formatWordMatchFeedback(result: WordMatchResult): string {

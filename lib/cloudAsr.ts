@@ -5,7 +5,7 @@
  * Without it, the app falls back to rhythm metering + shadow compare only.
  */
 
-import { scoreWordMatch, formatWordMatchFeedback, type WordMatchResult } from './wordMatchScore';
+import { scoreWordMatchBest, formatWordMatchFeedback, type WordMatchResult } from './wordMatchScore';
 
 const PROXY_BASE = (process.env.EXPO_PUBLIC_ASR_PROXY_URL ?? '').replace(/\/$/, '');
 
@@ -57,14 +57,15 @@ async function transcribeViaProxy(localUri: string): Promise<string | null> {
 
 export async function assessPronunciationFromRecording(
   localUri: string,
-  expectedPhrase: string
+  expectedPhrases: string | string[]
 ): Promise<PronunciationAssessment | null> {
   if (!isCloudAsrConfigured()) return null;
 
   const transcript = await transcribeViaProxy(localUri);
   if (!transcript) return null;
 
-  const match = scoreWordMatch(expectedPhrase, transcript);
+  const phrases = Array.isArray(expectedPhrases) ? expectedPhrases : [expectedPhrases];
+  const match = scoreWordMatchBest(phrases, transcript);
   return {
     ...match,
     source: 'cloud',
