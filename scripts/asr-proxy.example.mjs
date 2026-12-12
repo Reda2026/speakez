@@ -16,6 +16,7 @@ import OpenAI from 'openai';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
+import { randomUUID } from 'node:crypto';
 
 const port = Number(process.env.PORT || 8787);
 const apiKey = process.env.OPENAI_API_KEY;
@@ -31,7 +32,7 @@ const upload = multer({
     destination: os.tmpdir(),
     filename: (_req, file, cb) => {
       const ext = path.extname(file.originalname || '') || '.m4a';
-      cb(null, `speakez-${Date.now()}${ext}`);
+      cb(null, `speakez-${randomUUID()}${ext}`);
     },
   }),
 });

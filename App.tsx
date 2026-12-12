@@ -73,10 +73,14 @@ function SpeakEZApp() {
   const currentSoundRef = useRef<Audio.Sound | null>(null);
   const learnerSoundRef = useRef<Audio.Sound | null>(null);
   const isAudioBusyRef = useRef<boolean>(false);
+  const playbackGenerationRef = useRef<number>(0);
+  const shadowPlaybackSessionRef = useRef<number>(0);
   const [isFinalizingRecording, setIsFinalizingRecording] = useState<boolean>(false);
 
   const invalidateFeedbackSession = useCallback(() => {
     feedbackSessionRef.current += 1;
+    shadowPlaybackSessionRef.current += 1;
+    playbackGenerationRef.current += 1;
   }, []);
 
   const unloadActiveSounds = useCallback(async () => {
@@ -93,6 +97,8 @@ function SpeakEZApp() {
   }, []);
 
   const interruptAllPlayback = useCallback(async () => {
+    playbackGenerationRef.current += 1;
+    shadowPlaybackSessionRef.current += 1;
     isAudioBusyRef.current = false;
     setIsPlayingAudio(false);
     await unloadActiveSounds();
@@ -199,11 +205,12 @@ function SpeakEZApp() {
       setLearnerWaveform([]);
       setLearnerAudioUri(null);
 
-      if (recordingRef.current) {
+      if (recordingRef.current && !isFinalizingRecordingRef.current) {
         recordingRef.current.stopAndUnloadAsync().catch(() => {});
         recordingRef.current = null;
         setIsRecording(false);
-        isFinalizingRecordingRef.current = false;
+      }
+      if (!isFinalizingRecordingRef.current) {
         setIsFinalizingRecording(false);
       }
 
@@ -223,12 +230,14 @@ function SpeakEZApp() {
   }, [unloadActiveSounds]);
 
   const playSpokenAudio = useCallback(
-    async (phraseId: string, spokenText: string, speed: 'fast' | 'slow'): Promise<void> => {
-      if (isAudioBusyRef.current) return;
+    async (phraseId: string, spokenText: string, speed: 'fast' | 'slow'): Promise<boolean> => {
+      if (isAudioBusyRef.current) return false;
+      const generation = ++playbackGenerationRef.current;
       isAudioBusyRef.current = true;
       setIsPlayingAudio(true);
 
-      const release = () => {
+      const releaseIfCurrent = () => {
+        if (generation !== playbackGenerationRef.current) return;
         isAudioBusyRef.current = false;
         setIsPlayingAudio(false);
       };
@@ -236,6 +245,10 @@ function SpeakEZApp() {
       try {
         await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
         await stopActivePlayback();
+
+        if (generation !== playbackGenerationRef.current) {
+          return false;
+        }
 
         const localSource = await resolvePhraseAudio(phraseId, speed);
         const rate = localSource ? 1.0 : speed === 'slow' ? 0.75 : 1.0;
@@ -253,66 +266,65 @@ function SpeakEZApp() {
           });
           currentSoundRef.current = sound;
 
-          await new Promise<void>((resolve) => {
-            const finish = () => {
+          return await new Promise<boolean>((resolve) => {
+            const settle = (completed: boolean) => {
               sound.setOnPlaybackStatusUpdate(null);
               sound.unloadAsync().catch(() => {});
               if (currentSoundRef.current === sound) {
                 currentSoundRef.current = null;
               }
-              release();
-              resolve();
+              if (completed) {
+                releaseIfCurrent();
+              }
+              resolve(completed && generation === playbackGenerationRef.current);
             };
             sound.setOnPlaybackStatusUpdate((status) => {
               if (!status.isLoaded) {
-                finish();
+                settle(false);
                 return;
               }
               if (status.didJustFinish) {
-                finish();
+                settle(true);
               }
             });
           });
-          return;
         }
 
-        await new Promise<void>((resolve) => {
+        return await new Promise<boolean>((resolve) => {
           Speech.speak(spokenText, {
             language: 'en-US',
             pitch: 1.0,
             rate,
             onDone: () => {
-              release();
-              resolve();
+              releaseIfCurrent();
+              resolve(generation === playbackGenerationRef.current);
             },
             onStopped: () => {
-              release();
-              resolve();
+              resolve(false);
             },
             onError: () => {
-              release();
-              resolve();
+              releaseIfCurrent();
+              resolve(false);
             },
           });
         });
       } catch (err) {
         console.warn('Audio fallback triggered:', err);
-        await new Promise<void>((resolve) => {
+        return await new Promise<boolean>((resolve) => {
           Speech.speak(spokenText, {
             language: 'en-US',
             pitch: 1.0,
             rate: speed === 'slow' ? 0.75 : 1.0,
             onDone: () => {
-              release();
-              resolve();
+              releaseIfCurrent();
+              resolve(generation === playbackGenerationRef.current);
             },
             onStopped: () => {
-              release();
-              resolve();
+              resolve(false);
             },
             onError: () => {
-              release();
-              resolve();
+              releaseIfCurrent();
+              resolve(false);
             },
           });
         });
@@ -326,51 +338,60 @@ function SpeakEZApp() {
     await playSpokenAudio(phraseId, spokenText, speed);
   }
 
-  const playLearnerRecordingInternal = useCallback(async (): Promise<void> => {
-    if (!learnerAudioUri) return;
-
-    await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    setIsPlayingLearnerAudio(true);
-
-    try {
-      if (learnerSoundRef.current) {
-        await learnerSoundRef.current.unloadAsync().catch(() => {});
-        learnerSoundRef.current = null;
+  const playLearnerRecordingInternal = useCallback(
+    async (shadowSession?: number): Promise<boolean> => {
+      if (!learnerAudioUri) return false;
+      if (shadowSession !== undefined && shadowSession !== shadowPlaybackSessionRef.current) {
+        return false;
       }
 
-      await Audio.setAudioModeAsync({
-        playsInSilentModeIOS: true,
-        allowsRecordingIOS: false,
-      });
+      await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      setIsPlayingLearnerAudio(true);
 
-      const { sound } = await Audio.Sound.createAsync({ uri: learnerAudioUri }, { shouldPlay: true });
-      learnerSoundRef.current = sound;
+      try {
+        if (learnerSoundRef.current) {
+          await learnerSoundRef.current.unloadAsync().catch(() => {});
+          learnerSoundRef.current = null;
+        }
 
-      await new Promise<void>((resolve) => {
-        const finish = () => {
-          sound.setOnPlaybackStatusUpdate(null);
-          sound.unloadAsync().catch(() => {});
-          if (learnerSoundRef.current === sound) {
-            learnerSoundRef.current = null;
-          }
-          setIsPlayingLearnerAudio(false);
-          resolve();
-        };
-        sound.setOnPlaybackStatusUpdate((status) => {
-          if (!status.isLoaded) {
-            finish();
-            return;
-          }
-          if (status.didJustFinish) {
-            finish();
-          }
+        await Audio.setAudioModeAsync({
+          playsInSilentModeIOS: true,
+          allowsRecordingIOS: false,
         });
-      });
-    } catch (err) {
-      console.error('Failed to play user recording:', err);
-      setIsPlayingLearnerAudio(false);
-    }
-  }, [learnerAudioUri]);
+
+        const { sound } = await Audio.Sound.createAsync({ uri: learnerAudioUri }, { shouldPlay: true });
+        learnerSoundRef.current = sound;
+
+        return await new Promise<boolean>((resolve) => {
+          const settle = (completed: boolean) => {
+            sound.setOnPlaybackStatusUpdate(null);
+            sound.unloadAsync().catch(() => {});
+            if (learnerSoundRef.current === sound) {
+              learnerSoundRef.current = null;
+            }
+            setIsPlayingLearnerAudio(false);
+            const shadowOk =
+              shadowSession === undefined || shadowSession === shadowPlaybackSessionRef.current;
+            resolve(completed && shadowOk);
+          };
+          sound.setOnPlaybackStatusUpdate((status) => {
+            if (!status.isLoaded) {
+              settle(false);
+              return;
+            }
+            if (status.didJustFinish) {
+              settle(true);
+            }
+          });
+        });
+      } catch (err) {
+        console.error('Failed to play user recording:', err);
+        setIsPlayingLearnerAudio(false);
+        return false;
+      }
+    },
+    [learnerAudioUri]
+  );
 
   // 6. User Recording Playback (Self-Correction Loop)
   async function playLearnerRecording() {
@@ -380,10 +401,12 @@ function SpeakEZApp() {
 
   async function playShadowComparison() {
     if (!currentPhrase || isPlayingAudio || isPlayingLearnerAudio) return;
+    const shadowSession = ++shadowPlaybackSessionRef.current;
     const spokenText = getPhraseVariant(currentPhrase, tone);
-    await playSpokenAudio(currentPhrase.id, spokenText, 'slow');
+    const modelCompleted = await playSpokenAudio(currentPhrase.id, spokenText, 'slow');
+    if (!modelCompleted || shadowSession !== shadowPlaybackSessionRef.current) return;
     if (learnerAudioUri) {
-      await playLearnerRecordingInternal();
+      await playLearnerRecordingInternal(shadowSession);
     }
   }
 
@@ -517,10 +540,17 @@ function SpeakEZApp() {
       await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
 
       await activeRecording.stopAndUnloadAsync();
+      if (feedbackSession !== feedbackSessionRef.current) {
+        return;
+      }
+
       const uri = activeRecording.getURI();
       setLearnerAudioUri(uri);
 
       await Audio.setAudioModeAsync({ allowsRecordingIOS: false });
+      if (feedbackSession !== feedbackSessionRef.current) {
+        return;
+      }
       recordingRef.current = null;
       setIsRecording(false);
 
@@ -546,6 +576,9 @@ function SpeakEZApp() {
           ? 'Solid volume — compare pacing with the model audio.'
           : 'Recording is quiet — move closer to the mic and try again.';
 
+      if (feedbackSession !== feedbackSessionRef.current) {
+        return;
+      }
       setLearnerWaveform(bars);
 
       const rhythmFeedback = `Rhythm check (mic levels only, not pronunciation): ${rhythmNote} Use "Shadow compare" to hear model then you.`;
