@@ -25,13 +25,23 @@ import {
   CheckCircle2, Sparkles, Type, Layers, Filter, Activity,
   Search, X, RefreshCw, Play, RotateCcw, Award
 } from 'lucide-react-native';
-import { seedLocalDatabase, getDatabase, SeedPhrase, PhraseCategory } from './lib/dbSeed';
+import {
+  seedLocalDatabase,
+  getDatabase,
+  SeedPhrase,
+  PhraseCategory,
+  PhraseTone,
+  getPhraseVariant,
+  getPracticeStats,
+  logPhrasePractice,
+  PracticeStats,
+} from './lib/dbSeed';
 import { getPhraseAudio } from './lib/audioMap';
 
 const { width } = Dimensions.get('window');
 const IS_TABLET = width >= 768;
 
-type CategoryFilter = 'all' | 'bookmarks' | PhraseCategory;
+type CategoryFilter = 'all' | 'bookmarks' | 'needs_practice' | PhraseCategory;
 
 export default function App() {
   const [allPhrases, setAllPhrases] = useState<SeedPhrase[]>([]);
@@ -39,6 +49,8 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [currentIndex, setCurrentIndex] = useState<number>(0);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [practiceStats, setPracticeStats] = useState<PracticeStats | null>(null);
   const [isCheckingUpdate, setIsCheckingUpdate] = useState<boolean>(false);
   const [isPlayingAudio, setIsPlayingAudio] = useState<boolean>(false);
 
@@ -62,29 +74,30 @@ export default function App() {
   const nativeWaveform = useMemo(() => [30, 60, 45, 90, 75, 100, 50, 85, 40, 65, 80, 35], []);
   const [learnerWaveform, setLearnerWaveform] = useState<number[]>([]);
 
+  const refreshPhraseLibrary = useCallback(async () => {
+    setLoadError(null);
+    setIsLoading(true);
+    try {
+      const db = await seedLocalDatabase();
+      const rows = await db.getAllAsync<SeedPhrase>('SELECT * FROM phrases ORDER BY id ASC;');
+      setAllPhrases(rows ?? []);
+      const stats = await getPracticeStats();
+      setPracticeStats(stats);
+      if (!rows || rows.length === 0) {
+        setLoadError('Your phrase library is empty. Try reloading the bundled content.');
+      }
+    } catch (err) {
+      console.error('Error initializing local SQLite DB:', err);
+      setLoadError('Could not load your offline phrase library. Free storage and try again.');
+    } finally {
+      setIsLoading(false);
+    }
+  }, []);
+
   // 1. Initial Database Boot
   useEffect(() => {
-    let isMounted = true;
-    async function setupAndFetchDB() {
-      try {
-        const db = await seedLocalDatabase();
-        const rows = await db.getAllAsync<SeedPhrase>('SELECT * FROM phrases;');
-
-        if (isMounted && rows && rows.length > 0) {
-          setAllPhrases(rows);
-        }
-      } catch (err) {
-        console.error('Error initializing local SQLite DB:', err);
-      } finally {
-        if (isMounted) setIsLoading(false);
-      }
-    }
-
-    setupAndFetchDB();
-    return () => {
-      isMounted = false;
-    };
-  }, []);
+    refreshPhraseLibrary();
+  }, [refreshPhraseLibrary]);
 
   // 2. Cleanup Audio & Recording Only on Component Unmount
   useEffect(() => {
@@ -111,10 +124,14 @@ export default function App() {
       if (selectedCategory === 'bookmarks' && phrase.isBookmarked !== 1) {
         return false;
       }
+      if (selectedCategory === 'needs_practice' && phrase.isMastered === 1) {
+        return false;
+      }
 
       const matchesCategory =
         selectedCategory === 'all' ||
         selectedCategory === 'bookmarks' ||
+        selectedCategory === 'needs_practice' ||
         phrase.category === selectedCategory;
 
       if (!matchesCategory) return false;
@@ -178,81 +195,120 @@ export default function App() {
     [filteredPhrases.length]
   );
 
-  // 5. Dual Native Audio Playback: Local Bundled MP3 with Pitch-Corrected Rate + TTS Fallback
-  async function playAudioWithFallback(phraseId: string, speed: 'fast' | 'slow') {
-    if (!currentPhrase || isAudioBusyRef.current) return;
-    isAudioBusyRef.current = true;
-    setIsPlayingAudio(true);
-
-    try {
-      await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-
-      if (currentSoundRef.current) {
-        await currentSoundRef.current.unloadAsync().catch(() => {});
-        currentSoundRef.current = null;
-      }
-      if (learnerSoundRef.current) {
-        await learnerSoundRef.current.unloadAsync().catch(() => {});
-        learnerSoundRef.current = null;
-        setIsPlayingLearnerAudio(false);
-      }
-      Speech.stop();
-
-      const localSource = getPhraseAudio(phraseId, speed);
-
-      if (localSource) {
-        await Audio.setAudioModeAsync({
-          playsInSilentModeIOS: true,
-          allowsRecordingIOS: false,
-        });
-
-        const { sound } = await Audio.Sound.createAsync(localSource, {
-          shouldPlay: true,
-          rate: speed === 'slow' ? 0.75 : 1.0,
-          shouldCorrectPitch: true,
-        });
-        currentSoundRef.current = sound;
-
-        sound.setOnPlaybackStatusUpdate((status) => {
-          if (status.isLoaded && status.didJustFinish) {
-            sound.unloadAsync().catch(() => {});
-            currentSoundRef.current = null;
-            setIsPlayingAudio(false);
-          }
-        });
-      } else {
-        Speech.speak(currentPhrase.spoken, {
-          language: 'en-US',
-          pitch: 1.0,
-          rate: speed === 'slow' ? 0.75 : 1.0,
-          onDone: () => setIsPlayingAudio(false),
-          onStopped: () => setIsPlayingAudio(false),
-          onError: () => setIsPlayingAudio(false),
-        });
-      }
-    } catch (err) {
-      console.warn('Audio fallback triggered:', err);
-      Speech.speak(currentPhrase.spoken, {
-        language: 'en-US',
-        pitch: 1.0,
-        rate: speed === 'slow' ? 0.75 : 1.0,
-        onDone: () => setIsPlayingAudio(false),
-        onStopped: () => setIsPlayingAudio(false),
-        onError: () => setIsPlayingAudio(false),
-      });
-    } finally {
-      isAudioBusyRef.current = false;
+  const stopActivePlayback = useCallback(async () => {
+    if (currentSoundRef.current) {
+      await currentSoundRef.current.unloadAsync().catch(() => {});
+      currentSoundRef.current = null;
     }
+    if (learnerSoundRef.current) {
+      await learnerSoundRef.current.unloadAsync().catch(() => {});
+      learnerSoundRef.current = null;
+      setIsPlayingLearnerAudio(false);
+    }
+    Speech.stop();
+  }, []);
+
+  const playSpokenAudio = useCallback(
+    async (phraseId: string, spokenText: string, speed: 'fast' | 'slow'): Promise<void> => {
+      if (isAudioBusyRef.current) return;
+      isAudioBusyRef.current = true;
+      setIsPlayingAudio(true);
+
+      const release = () => {
+        isAudioBusyRef.current = false;
+        setIsPlayingAudio(false);
+      };
+
+      try {
+        await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+        await stopActivePlayback();
+
+        const localSource = getPhraseAudio(phraseId, speed);
+        const rate = speed === 'slow' ? 0.75 : 1.0;
+
+        if (localSource) {
+          await Audio.setAudioModeAsync({
+            playsInSilentModeIOS: true,
+            allowsRecordingIOS: false,
+          });
+
+          const { sound } = await Audio.Sound.createAsync(localSource, {
+            shouldPlay: true,
+            rate,
+            shouldCorrectPitch: true,
+          });
+          currentSoundRef.current = sound;
+
+          await new Promise<void>((resolve) => {
+            sound.setOnPlaybackStatusUpdate((status) => {
+              if (status.isLoaded && status.didJustFinish) {
+                sound.unloadAsync().catch(() => {});
+                currentSoundRef.current = null;
+                release();
+                resolve();
+              }
+            });
+          });
+          return;
+        }
+
+        await new Promise<void>((resolve) => {
+          Speech.speak(spokenText, {
+            language: 'en-US',
+            pitch: 1.0,
+            rate,
+            onDone: () => {
+              release();
+              resolve();
+            },
+            onStopped: () => {
+              release();
+              resolve();
+            },
+            onError: () => {
+              release();
+              resolve();
+            },
+          });
+        });
+      } catch (err) {
+        console.warn('Audio fallback triggered:', err);
+        await new Promise<void>((resolve) => {
+          Speech.speak(spokenText, {
+            language: 'en-US',
+            pitch: 1.0,
+            rate: speed === 'slow' ? 0.75 : 1.0,
+            onDone: () => {
+              release();
+              resolve();
+            },
+            onStopped: () => {
+              release();
+              resolve();
+            },
+            onError: () => {
+              release();
+              resolve();
+            },
+          });
+        });
+      }
+    },
+    [stopActivePlayback]
+  );
+
+  async function playAudioWithFallback(phraseId: string, spokenText: string, speed: 'fast' | 'slow') {
+    if (!currentPhrase) return;
+    await playSpokenAudio(phraseId, spokenText, speed);
   }
 
-  // 6. User Recording Playback (Self-Correction Loop)
-  async function playLearnerRecording() {
-    if (!learnerAudioUri || isPlayingLearnerAudio) return;
+  const playLearnerRecordingInternal = useCallback(async (): Promise<void> => {
+    if (!learnerAudioUri) return;
+
+    await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    setIsPlayingLearnerAudio(true);
 
     try {
-      await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-      setIsPlayingLearnerAudio(true);
-
       if (learnerSoundRef.current) {
         await learnerSoundRef.current.unloadAsync().catch(() => {});
         learnerSoundRef.current = null;
@@ -263,22 +319,37 @@ export default function App() {
         allowsRecordingIOS: false,
       });
 
-      const { sound } = await Audio.Sound.createAsync(
-        { uri: learnerAudioUri },
-        { shouldPlay: true }
-      );
+      const { sound } = await Audio.Sound.createAsync({ uri: learnerAudioUri }, { shouldPlay: true });
       learnerSoundRef.current = sound;
 
-      sound.setOnPlaybackStatusUpdate((status) => {
-        if (status.isLoaded && status.didJustFinish) {
-          sound.unloadAsync().catch(() => {});
-          learnerSoundRef.current = null;
-          setIsPlayingLearnerAudio(false);
-        }
+      await new Promise<void>((resolve) => {
+        sound.setOnPlaybackStatusUpdate((status) => {
+          if (status.isLoaded && status.didJustFinish) {
+            sound.unloadAsync().catch(() => {});
+            learnerSoundRef.current = null;
+            setIsPlayingLearnerAudio(false);
+            resolve();
+          }
+        });
       });
     } catch (err) {
       console.error('Failed to play user recording:', err);
       setIsPlayingLearnerAudio(false);
+    }
+  }, [learnerAudioUri]);
+
+  // 6. User Recording Playback (Self-Correction Loop)
+  async function playLearnerRecording() {
+    if (!learnerAudioUri || isPlayingLearnerAudio) return;
+    await playLearnerRecordingInternal();
+  }
+
+  async function playShadowComparison() {
+    if (!currentPhrase || isPlayingAudio || isPlayingLearnerAudio) return;
+    const spokenText = getPhraseVariant(currentPhrase, tone);
+    await playSpokenAudio(currentPhrase.id, spokenText, 'slow');
+    if (learnerAudioUri) {
+      await playLearnerRecordingInternal();
     }
   }
 
@@ -328,9 +399,28 @@ export default function App() {
         'UPDATE phrases SET isMastered = ? WHERE id = ?;',
         [newMasteryVal, targetId]
       );
+      const stats = await getPracticeStats();
+      setPracticeStats(stats);
     } catch (err) {
       console.error('Failed to update mastery in SQLite:', err);
+      setAllPhrases((prev) =>
+        prev.map((p) =>
+          p.id === targetId ? { ...p, isMastered: newMasteryVal === 1 ? 0 : 1 } : p
+        )
+      );
+      Alert.alert('Save failed', 'Could not save mastery. Try again.');
     }
+  };
+
+  const handleCompletePractice = async () => {
+    if (!currentPhrase) return;
+    try {
+      const stats = await logPhrasePractice(currentPhrase.id);
+      setPracticeStats(stats);
+    } catch (err) {
+      console.warn('Could not log practice session:', err);
+    }
+    setStep(5);
   };
 
   // 9. Recording Lifecycle with Real Audio Metering
@@ -420,10 +510,15 @@ export default function App() {
       }
 
       const peakEnergy = Math.max(...bars);
-      const score = peakEnergy > 25 ? Math.min(97, Math.max(82, Math.round(peakEnergy * 0.96))) : 78;
+      const rhythmNote =
+        peakEnergy > 40
+          ? 'Solid volume — compare pacing with the model audio.'
+          : 'Recording is quiet — move closer to the mic and try again.';
 
       setLearnerWaveform(bars);
-      setFeedback(`Vocal Stress Match: ${score}%! Tap "Play Your Audio" to compare rhythm.`);
+      setFeedback(
+        `Rhythm check (mic levels only, not pronunciation): ${rhythmNote} Use "Shadow compare" to hear model then you.`
+      );
     } catch (err) {
       console.error('Failed to stop recording:', err);
     }
@@ -473,12 +568,34 @@ export default function App() {
     }
   }
 
+  const spokenLine = currentPhrase ? getPhraseVariant(currentPhrase, tone as PhraseTone) : '';
+
   if (isLoading) {
     return (
       <LinearGradient colors={['#0f2b48', '#0d5c75', '#0284c7']} style={styles.loadingContainer}>
         <StatusBar style="light" />
         <ActivityIndicator size="large" color="#67e8f9" />
-        <Text style={styles.loadingText}>Loading SpeakEZ Engine...</Text>
+        <Text style={styles.loadingText} accessibilityRole="header">
+          Loading SpeakEZ…
+        </Text>
+      </LinearGradient>
+    );
+  }
+
+  if (loadError && allPhrases.length === 0) {
+    return (
+      <LinearGradient colors={['#0f2b48', '#0d5c75', '#0284c7']} style={styles.loadingContainer}>
+        <StatusBar style="light" />
+        <Text style={styles.loadingText}>{loadError}</Text>
+        <TouchableOpacity
+          style={styles.retryBtn}
+          onPress={refreshPhraseLibrary}
+          accessibilityRole="button"
+          accessibilityLabel="Retry loading phrase library"
+        >
+          <RefreshCw color="#0f2b48" size={16} />
+          <Text style={styles.retryBtnText}>Retry</Text>
+        </TouchableOpacity>
       </LinearGradient>
     );
   }
@@ -515,6 +632,27 @@ export default function App() {
               </View>
             </View>
 
+            {practiceStats && (
+              <View style={styles.progressCard} accessibilityRole="summary">
+                <Text style={styles.progressTitle}>Your progress (offline)</Text>
+                <Text style={styles.progressDetail}>
+                  {practiceStats.masteredCount} of {practiceStats.totalCount} mastered •{' '}
+                  {practiceStats.practicedToday} practiced today
+                  {practiceStats.streakDays > 0 ? ` • ${practiceStats.streakDays}-day streak` : ''}
+                </Text>
+                <View style={styles.progressTrack}>
+                  <View
+                    style={[
+                      styles.progressFill,
+                      {
+                        width: `${practiceStats.totalCount > 0 ? (practiceStats.masteredCount / practiceStats.totalCount) * 100 : 0}%`,
+                      },
+                    ]}
+                  />
+                </View>
+              </View>
+            )}
+
             {/* Offline Search Bar */}
             <View style={styles.searchBox}>
               <Search color="#94a3b8" size={18} />
@@ -546,6 +684,7 @@ export default function App() {
               <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.categoryScroll}>
                 {[
                   { id: 'all', label: 'All Phrases' },
+                  { id: 'needs_practice', label: 'To Practice' },
                   { id: 'bookmarks', label: '★ Bookmarked' },
                   { id: 'workplace', label: 'Workplace' },
                   { id: 'daily_life', label: 'Daily Life' },
@@ -625,7 +764,7 @@ export default function App() {
                   <View style={styles.stepBody}>
                     <Text style={styles.subLabel}>Natural Spoken Reduction</Text>
                     <Text style={[styles.spokenText, { fontSize: textSize + 8 }]}>
-                      "{tone === 'workplace' ? currentPhrase.workplace : tone === 'casual' ? currentPhrase.casual : currentPhrase.formal}"
+                      "{spokenLine}"
                     </Text>
                     <Text style={styles.phoneticText}>{currentPhrase.phonetic}</Text>
 
@@ -659,13 +798,15 @@ export default function App() {
                 {step === 3 && (
                   <View style={styles.stepBody}>
                     <Text style={styles.subLabel}>Listen & Compare Speeds</Text>
-                    <Text style={[styles.spokenText, { fontSize: textSize + 6 }]}>"{currentPhrase.spoken}"</Text>
+                    <Text style={[styles.spokenText, { fontSize: textSize + 6 }]}>"{spokenLine}"</Text>
 
                     <View style={styles.audioRow}>
                       <TouchableOpacity
                         style={[styles.audioBtn, isPlayingAudio && styles.audioBtnDisabled]}
-                        onPress={() => playAudioWithFallback(currentPhrase.id, 'fast')}
+                        onPress={() => playAudioWithFallback(currentPhrase.id, spokenLine, 'fast')}
                         disabled={isPlayingAudio}
+                        accessibilityRole="button"
+                        accessibilityLabel="Play native speed audio"
                       >
                         <Volume2 color="#0d5c75" size={24} />
                         <Text style={styles.audioBtnText}>Native (1.0x)</Text>
@@ -673,8 +814,10 @@ export default function App() {
 
                       <TouchableOpacity
                         style={[styles.audioBtn, isPlayingAudio && styles.audioBtnDisabled]}
-                        onPress={() => playAudioWithFallback(currentPhrase.id, 'slow')}
+                        onPress={() => playAudioWithFallback(currentPhrase.id, spokenLine, 'slow')}
                         disabled={isPlayingAudio}
+                        accessibilityRole="button"
+                        accessibilityLabel="Play slowed shadowing audio"
                       >
                         <Volume2 color="#0284c7" size={24} />
                         <Text style={styles.audioBtnText}>Slowed (0.75x)</Text>
@@ -692,7 +835,7 @@ export default function App() {
                 {step === 4 && (
                   <View style={styles.stepBody}>
                     <Text style={styles.subLabel}>Record & Match Rhythm</Text>
-                    <Text style={[styles.spokenText, { fontSize: textSize + 6 }]}>"{currentPhrase.spoken}"</Text>
+                    <Text style={[styles.spokenText, { fontSize: textSize + 6 }]}>"{spokenLine}"</Text>
 
                     <View style={styles.waveformContainer}>
                       <View style={styles.waveformHeader}>
@@ -725,6 +868,9 @@ export default function App() {
                     <TouchableOpacity
                       onPress={isRecording ? stopRecording : startRecording}
                       style={[styles.micBtn, isRecording && styles.micBtnActive]}
+                      accessibilityRole="button"
+                      accessibilityLabel={isRecording ? 'Stop recording' : 'Start recording your voice'}
+                      accessibilityState={{ busy: isRecording }}
                     >
                       {isRecording ? <Square color="#ffffff" size={28} /> : <Mic color="#ffffff" size={32} />}
                     </TouchableOpacity>
@@ -746,9 +892,22 @@ export default function App() {
                         <TouchableOpacity
                           style={styles.playbackBtnSecondary}
                           onPress={startRecording}
+                          accessibilityRole="button"
+                          accessibilityLabel="Retake recording"
                         >
                           <RotateCcw color="#64748b" size={16} />
                           <Text style={styles.playbackBtnSecondaryText}>Retake</Text>
+                        </TouchableOpacity>
+
+                        <TouchableOpacity
+                          style={styles.playbackBtnSecondary}
+                          onPress={playShadowComparison}
+                          disabled={isPlayingAudio || isPlayingLearnerAudio}
+                          accessibilityRole="button"
+                          accessibilityLabel="Shadow compare model then your recording"
+                        >
+                          <Volume2 color="#64748b" size={16} />
+                          <Text style={styles.playbackBtnSecondaryText}>Shadow compare</Text>
                         </TouchableOpacity>
                       </View>
                     )}
@@ -760,7 +919,12 @@ export default function App() {
                       </View>
                     )}
 
-                    <TouchableOpacity style={styles.finishBtn} onPress={() => setStep(5)}>
+                    <TouchableOpacity
+                      style={styles.finishBtn}
+                      onPress={handleCompletePractice}
+                      accessibilityRole="button"
+                      accessibilityLabel="Complete practice for this phrase"
+                    >
                       <Text style={styles.finishBtnText}>Complete Practice</Text>
                     </TouchableOpacity>
                   </View>
@@ -779,7 +943,7 @@ export default function App() {
                     >
                       <Award color="#ffffff" size={20} />
                       <Text style={styles.actionBtnText}>
-                        {currentPhrase.isMastered === 1 ? 'Mastered in SQLite ★' : 'Mark Phrase as Mastered'}
+                        {currentPhrase.isMastered === 1 ? 'Marked mastered ★' : 'Mark phrase as mastered'}
                       </Text>
                     </TouchableOpacity>
 
@@ -787,7 +951,7 @@ export default function App() {
                       style={[styles.actionBtn, { backgroundColor: '#0f172a', marginTop: 8 }]}
                       onPress={() => handleNavigate('next')}
                     >
-                      <Text style={styles.actionBtnText}>Next SQLite Phrase</Text>
+                      <Text style={styles.actionBtnText}>Next phrase</Text>
                       <ArrowRight color="#ffffff" size={18} />
                     </TouchableOpacity>
                   </View>
@@ -844,7 +1008,36 @@ export default function App() {
 const styles = StyleSheet.create({
   container: { flex: 1 },
   loadingContainer: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 12 },
-  loadingText: { color: '#ffffff', fontWeight: 'bold', fontSize: 16 },
+  loadingText: { color: '#ffffff', fontWeight: 'bold', fontSize: 16, textAlign: 'center', paddingHorizontal: 24 },
+  retryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#67e8f9',
+    paddingHorizontal: 18,
+    paddingVertical: 10,
+    borderRadius: 20,
+    marginTop: 12,
+  },
+  retryBtnText: { color: '#0f2b48', fontWeight: '800' },
+  progressCard: {
+    width: '100%',
+    maxWidth: 420,
+    backgroundColor: 'rgba(0, 0, 0, 0.22)',
+    borderRadius: 16,
+    padding: 12,
+    marginBottom: 12,
+    gap: 6,
+  },
+  progressTitle: { color: '#e0f2fe', fontWeight: '800', fontSize: 11, textTransform: 'uppercase' },
+  progressDetail: { color: '#ffffff', fontSize: 12, fontWeight: '600' },
+  progressTrack: {
+    height: 8,
+    borderRadius: 6,
+    backgroundColor: 'rgba(255,255,255,0.2)',
+    overflow: 'hidden',
+  },
+  progressFill: { height: '100%', backgroundColor: '#34d399', borderRadius: 6 },
   safeArea: {
     flex: 1,
     paddingTop: Platform.OS === 'android' ? RNStatusBar.currentHeight || 0 : 0,
@@ -979,7 +1172,14 @@ const styles = StyleSheet.create({
   micBtn: { width: 72, height: 72, borderRadius: 36, backgroundColor: '#0284c7', justifyContent: 'center', alignItems: 'center', marginVertical: 8 },
   micBtnActive: { backgroundColor: '#dc2626' },
 
-  selfCompareRow: { flexDirection: 'row', gap: 10, alignItems: 'center', marginVertical: 4 },
+  selfCompareRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginVertical: 4,
+  },
   playbackBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: '#e0f2fe', paddingHorizontal: 14, paddingVertical: 10, borderRadius: 14, borderWidth: 1, borderColor: '#bae6fd' },
   playbackBtnText: { color: '#0284c7', fontWeight: '700', fontSize: 13 },
   playbackBtnSecondary: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 14, backgroundColor: '#f1f5f9' },

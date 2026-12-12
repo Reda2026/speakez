@@ -1,6 +1,7 @@
 import * as SQLite from 'expo-sqlite';
 
 export type PhraseCategory = 'workplace' | 'daily_life' | 'small_talk' | 'reactions';
+export type PhraseTone = 'workplace' | 'casual' | 'formal';
 
 export interface SeedPhrase {
   id: string;
@@ -15,6 +16,15 @@ export interface SeedPhrase {
   audioKey: string;
   isBookmarked: number;
   isMastered: number;
+}
+
+export function getPhraseVariant(
+  phrase: Pick<SeedPhrase, 'spoken' | 'workplace' | 'casual' | 'formal'>,
+  tone: PhraseTone
+): string {
+  if (tone === 'workplace') return phrase.workplace || phrase.spoken;
+  if (tone === 'formal') return phrase.formal || phrase.spoken;
+  return phrase.casual || phrase.spoken;
 }
 
 export const EXPANDED_PHRASE_PACK: Omit<SeedPhrase, 'isBookmarked' | 'isMastered'>[] = [
@@ -89,10 +99,79 @@ export const EXPANDED_PHRASE_PACK: Omit<SeedPhrase, 'isBookmarked' | 'isMastered
     casual: "I dunno whut t' tell ya.",
     formal: 'I wish I had a better answer for you.',
     audioKey: 'pk-006'
+  },
+  {
+    id: 'pk-007',
+    category: 'workplace',
+    written: 'I am going to send the report.',
+    spoken: "I'm gonna send the report.",
+    phonetic: '/aɪm ˈɡɑː.nə sɛnd ðə rɪˈpɔːrt/',
+    logicTip: '"Going to" often reduces to "gonna" when speakers are moving quickly through plans.',
+    workplace: "I'm gonna loop you in after I send the report.",
+    casual: "I'm gonna send the report.",
+    formal: 'I am going to send the report shortly.',
+    audioKey: 'pk-007'
+  },
+  {
+    id: 'pk-008',
+    category: 'daily_life',
+    written: 'Let me know when you arrive.',
+    spoken: 'Lemme know when ya get here.',
+    phonetic: '/ˈlɛm.i noʊ wɛn jə ɡɛt hɪr/',
+    logicTip: '"Let me" softens to "lemme"; "you" becomes "ya" in casual check-ins.',
+    workplace: 'Please let me know when you arrive.',
+    casual: 'Lemme know when ya get here.',
+    formal: 'Kindly inform me when you have arrived.',
+    audioKey: 'pk-008'
+  },
+  {
+    id: 'pk-009',
+    category: 'small_talk',
+    written: 'Did you see the game last night?',
+    spoken: 'Didja see the game last night?',
+    phonetic: '/ˈdɪd.dʒə siː ðə ɡeɪm læst naɪt/',
+    logicTip: '"Did you" frequently links into "didja" in friendly conversation.',
+    workplace: 'Did you happen to catch the game last night?',
+    casual: 'Didja see the game last night?',
+    formal: 'Were you able to watch the game last evening?',
+    audioKey: 'pk-009'
+  },
+  {
+    id: 'pk-010',
+    category: 'reactions',
+    written: 'You have got to be kidding me.',
+    spoken: "Ya gotta be kiddin' me.",
+    phonetic: '/jə ˈɡɑː.tə bi ˈkɪd.ɪn mi/',
+    logicTip: '"You have got to" collapses to "ya gotta" with a softened final consonant on "kidding".',
+    workplace: 'That outcome is hard to believe.',
+    casual: "Ya gotta be kiddin' me.",
+    formal: 'Surely you must be joking.',
+    audioKey: 'pk-010'
   }
 ];
 
 let dbInstance: SQLite.SQLiteDatabase | null = null;
+
+export interface PracticeStats {
+  masteredCount: number;
+  totalCount: number;
+  practicedToday: number;
+  streakDays: number;
+}
+
+function localDateKey(date = new Date()): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function previousLocalDateKey(dateKey: string): string {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  const prev = new Date(y, m - 1, d);
+  prev.setDate(prev.getDate() - 1);
+  return localDateKey(prev);
+}
 
 export async function getDatabase(): Promise<SQLite.SQLiteDatabase> {
   if (!dbInstance) {
@@ -119,6 +198,15 @@ export async function seedLocalDatabase(): Promise<SQLite.SQLiteDatabase> {
       audioKey TEXT NOT NULL,
       isBookmarked INTEGER DEFAULT 0,
       isMastered INTEGER DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS practice_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      phrase_id TEXT NOT NULL,
+      practiced_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS app_meta (
+      key TEXT PRIMARY KEY NOT NULL,
+      value TEXT NOT NULL
     );
   `);
 
@@ -161,4 +249,85 @@ export async function seedLocalDatabase(): Promise<SQLite.SQLiteDatabase> {
   });
 
   return db;
+}
+
+export async function getPracticeStats(): Promise<PracticeStats> {
+  const db = await getDatabase();
+  const today = localDateKey();
+
+  const counts = await db.getFirstAsync<{ mastered: number; total: number }>(
+    `SELECT
+       SUM(CASE WHEN isMastered = 1 THEN 1 ELSE 0 END) AS mastered,
+       COUNT(*) AS total
+     FROM phrases;`
+  );
+
+  const practicedTodayRow = await db.getFirstAsync<{ c: number }>(
+    `SELECT COUNT(*) AS c FROM practice_log WHERE practiced_at LIKE ?;`,
+    [`${today}%`]
+  );
+
+  const meta = await db.getFirstAsync<{ value: string }>(
+    `SELECT value FROM app_meta WHERE key = 'streak_days';`
+  );
+  const lastMeta = await db.getFirstAsync<{ value: string }>(
+    `SELECT value FROM app_meta WHERE key = 'last_practice_date';`
+  );
+
+  let streakDays = meta ? Number(meta.value) || 0 : 0;
+  const lastDate = lastMeta?.value ?? null;
+  if (lastDate && lastDate !== today && lastDate !== previousLocalDateKey(today)) {
+    streakDays = 0;
+  }
+
+  return {
+    masteredCount: counts?.mastered ?? 0,
+    totalCount: counts?.total ?? 0,
+    practicedToday: practicedTodayRow?.c ?? 0,
+    streakDays,
+  };
+}
+
+export async function logPhrasePractice(phraseId: string): Promise<PracticeStats> {
+  const db = await getDatabase();
+  const today = localDateKey();
+  const nowIso = new Date().toISOString();
+
+  await db.withTransactionAsync(async () => {
+    await db.runAsync(
+      `INSERT INTO practice_log (phrase_id, practiced_at) VALUES (?, ?);`,
+      [phraseId, nowIso]
+    );
+
+    const lastMeta = await db.getFirstAsync<{ value: string }>(
+      `SELECT value FROM app_meta WHERE key = 'last_practice_date';`
+    );
+    const streakMeta = await db.getFirstAsync<{ value: string }>(
+      `SELECT value FROM app_meta WHERE key = 'streak_days';`
+    );
+
+    const lastDate = lastMeta?.value ?? null;
+    let streak = streakMeta ? Number(streakMeta.value) || 0 : 0;
+
+    if (lastDate === today) {
+      // same day — streak unchanged
+    } else if (lastDate === previousLocalDateKey(today)) {
+      streak += 1;
+    } else {
+      streak = 1;
+    }
+
+    await db.runAsync(
+      `INSERT INTO app_meta (key, value) VALUES ('last_practice_date', ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value;`,
+      [today]
+    );
+    await db.runAsync(
+      `INSERT INTO app_meta (key, value) VALUES ('streak_days', ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value;`,
+      [String(streak)]
+    );
+  });
+
+  return getPracticeStats();
 }
