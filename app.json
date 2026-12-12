@@ -42,6 +42,13 @@
         {
           "microphonePermission": "SpeakEZ requires microphone access to record and evaluate speech reductions."
         }
+      ],
+      [
+        "expo-speech-recognition",
+        {
+          "microphonePermission": "SpeakEZ uses the microphone for practice recordings and on-device speech recognition.",
+          "speechRecognitionPermission": "SpeakEZ transcribes your practice on-device to score connected-speech reductions offline."
+        }
       ]
     ]
   }

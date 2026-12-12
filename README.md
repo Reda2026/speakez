@@ -1,6 +1,6 @@
 # SpeakEZ Mobile (Expo SDK 51+)
 
-Offline-first American English connected speech and reductions trainer. Optional cloud speech scoring when you host a thin ASR proxy.
+Offline-first American English **connected speech & reductions** trainer. Scores practice with **on-device speech-to-text** (Apple Speech / Android) and a **reduction-specific rubric** — no paid ELSA-style backend required.
 
 ## Quick Start
 
@@ -8,44 +8,69 @@ Offline-first American English connected speech and reductions trainer. Optional
    ```bash
    npm install
    ```
-2. (Optional) Copy `.env.example` → `.env` and set `EXPO_PUBLIC_ASR_PROXY_URL` if you run the ASR proxy.
-3. Start Expo Go:
+2. For **offline reduction scoring**, use an **EAS dev/production build** (see [On-device STT](#on-device-stt-primary)). Expo Go does not ship the native speech module.
+3. (Optional fallback) Copy `.env.example` → `.env` and set `EXPO_PUBLIC_ASR_PROXY_URL` if you host the Whisper proxy.
+4. Start:
    ```bash
    npx expo start
    ```
 
+## On-device STT (primary)
+
+SpeakEZ transcribes your **local recording file** with [`expo-speech-recognition`](https://github.com/jamsch/expo-speech-recognition) (SDK 51: `0.2.25`), configured in `app.json`:
+
+| Platform | Behavior |
+|----------|----------|
+| **iOS** | Apple Speech, `requiresOnDeviceRecognition: true` for file transcription |
+| **Android 13+** | On-device model when installed; may prompt to download offline language pack |
+
+Flow: **expo-av record** → `ExpoSpeechRecognitionModule.start({ audioSource: { uri } })` → **`lib/reductionScore.ts`** compares the transcript to the target `spoken` line + tone variants (wanna/gonna/didja normalization).
+
+Mic waveform bars are **visual only** — there is **no** pronunciation percentage from microphone metering.
+
+### EAS build
+
+```bash
+npx eas build --profile development --platform ios
+# or android
+```
+
+Permissions are set via the `expo-speech-recognition` config plugin (mic + speech recognition).
+
+## Cloud ASR (optional fallback)
+
+If on-device STT fails, an optional **Whisper proxy** (`scripts/asr-proxy.example.mjs`) can transcribe audio server-side. The app applies the **same reduction rubric** — not legacy generic word-match only.
+
+Keys stay on the server (`OPENAI_API_KEY`); the app only sees `EXPO_PUBLIC_ASR_PROXY_URL`.
+
 ## Studio audio (`assets/audio/`)
 
-SpeakEZ ships **silent MP3 placeholders** for every phrase (`pk001`–`pk010`, fast + slow). By default the app uses **expo-speech** so learners hear real American English without studio files.
+Silent MP3 placeholders for **35 phrases** (`pk001`–`pk035`, fast + slow). Default playback uses **expo-speech** TTS.
 
-### Drop in your recordings
-
-1. Record or export **20 MP3s** (fast + slow for each phrase id), named exactly:
-   - `pk001_fast.mp3`, `pk001_slow.mp3`, … through `pk010_slow.mp3`
-2. Replace the files under `assets/audio/` (same names).
-3. Either:
-   - Set `USE_BUNDLED_MP3 = true` in `lib/audioMap.ts`, **or**
-   - Leave it `false` — the app **auto-detects** non-silent files (size ≠ silent placeholder) and prefers your studio audio without changing code.
-
-Regenerate missing placeholder slots only (will not overwrite existing files):
+1. Drop studio MP3s under `assets/audio/` (see `npm run generate-audio` for slot names).
+2. Non-silent files are **auto-preferred** (`lib/audioMap.ts`) without flipping `USE_BUNDLED_MP3`.
 
 ```bash
 npm run generate-audio
 ```
 
-**Slow** files power the shadowing loop; **fast** files match natural pacing.
+## Competitive feature set
 
-## Cloud pronunciation scoring (optional)
+- **35+ reduction cards** across workplace / daily life / small talk / reactions
+- **4-step loop**, shadow compare, optional auto-play model after record
+- **Daily goal**, streak, badges, spaced repetition (**Review due** filter)
+- **3-screen onboarding**
 
-Provider API keys must **not** live in the mobile app. SpeakEZ uses **OpenAI Whisper** (transcript) + **offline word-match scoring** against the target phrase, via a **proxy you host**:
+## Comparison (honest)
 
-1. Deploy `scripts/asr-proxy.example.mjs` on your server with `OPENAI_API_KEY` in server env only.
-2. Set `EXPO_PUBLIC_ASR_PROXY_URL` in `.env` (see `.env.example`).
-3. After each recording, the app POSTs audio to `{PROXY}/v1/transcribe` and shows a word-match percentage.
+| | ELSA Speak | BoldVoice | SpeakEZ |
+|---|------------|-----------|---------|
+| Focus | Phonemes, general pronunciation | Coach audio, accent | **Reductions & connected speech** |
+| Offline curriculum | Limited | Partial | **Full SQLite deck** |
+| Offline scoring | Paid / proprietary | Subscription | **OS STT + reduction rubric** |
+| Shadowing | Varies | Strong | **Built-in compare loop** |
 
-Without the proxy, feedback stays honest: **rhythm/mic levels** + **Shadow compare** (model then you).
-
-Tradeoffs vs Azure Speech pronunciation assessment are documented in the Project store: `docs/speakez-asr-tradeoffs.md`.
+We do **not** claim phoneme-level scoring parity with ELSA; we compete on **offline reductions depth + honest STT match**.
 
 ## Scripts
 

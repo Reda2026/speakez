@@ -12,7 +12,7 @@ silentFrame[3] = 0x64;
 
 const SILENT_MP3 = Buffer.concat(Array(55).fill(silentFrame));
 
-const phraseIndices = ['001', '002', '003', '004', '005', '006', '007', '008', '009', '010'];
+const phraseIndices = Array.from({ length: 50 }, (_, i) => String(i + 1).padStart(3, '0'));
 
 const requiredFiles = phraseIndices.flatMap((idx) => [`pk${idx}_fast.mp3`, `pk${idx}_slow.mp3`]);
 
