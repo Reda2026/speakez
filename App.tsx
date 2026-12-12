@@ -33,6 +33,14 @@ const IS_TABLET = width >= 768;
 
 type CategoryFilter = 'all' | 'bookmarks' | PhraseCategory;
 
+type Tone = 'workplace' | 'casual' | 'formal';
+
+function phraseForTone(phrase: SeedPhrase, tone: Tone): string {
+  if (tone === 'workplace') return phrase.workplace;
+  if (tone === 'formal') return phrase.formal;
+  return phrase.casual;
+}
+
 export default function App() {
   const [allPhrases, setAllPhrases] = useState<SeedPhrase[]>([]);
   const [selectedCategory, setSelectedCategory] = useState<CategoryFilter>('all');
@@ -44,7 +52,7 @@ export default function App() {
 
   // Lesson Progression States
   const [step, setStep] = useState<1 | 2 | 3 | 4 | 5>(1);
-  const [tone, setTone] = useState<'workplace' | 'casual' | 'formal'>('casual');
+  const [tone, setTone] = useState<Tone>('casual');
   const [textSize, setTextSize] = useState<number>(18);
 
   // Microphone & Recording Audio Playback States
@@ -58,6 +66,8 @@ export default function App() {
   const currentSoundRef = useRef<Audio.Sound | null>(null);
   const learnerSoundRef = useRef<Audio.Sound | null>(null);
   const isAudioBusyRef = useRef<boolean>(false);
+  const isRecordingBusyRef = useRef<boolean>(false);
+  const isLearnerPlaybackBusyRef = useRef<boolean>(false);
 
   const nativeWaveform = useMemo(() => [30, 60, 45, 90, 75, 100, 50, 85, 40, 65, 80, 35], []);
   const [learnerWaveform, setLearnerWaveform] = useState<number[]>([]);
@@ -105,6 +115,74 @@ export default function App() {
     };
   }, []);
 
+  const restorePlaybackAudioMode = useCallback(async () => {
+    try {
+      await Audio.setAudioModeAsync({
+        allowsRecordingIOS: false,
+        playsInSilentModeIOS: true,
+      });
+    } catch {
+      // ignore audio mode errors on teardown
+    }
+  }, []);
+
+  const abortActiveRecording = useCallback(async () => {
+    const active = recordingRef.current;
+    recordingRef.current = null;
+    if (active) {
+      try {
+        await active.stopAndUnloadAsync();
+      } catch {
+        // ignore unload races
+      }
+    }
+    setIsRecording(false);
+    await restorePlaybackAudioMode();
+  }, [restorePlaybackAudioMode]);
+
+  const resetLessonSession = useCallback(async () => {
+    setStep(1);
+    setFeedback(null);
+    setLearnerWaveform([]);
+    setLearnerAudioUri(null);
+    setIsPlayingAudio(false);
+    setIsPlayingLearnerAudio(false);
+    isAudioBusyRef.current = false;
+    isRecordingBusyRef.current = false;
+    isLearnerPlaybackBusyRef.current = false;
+
+    await abortActiveRecording();
+
+    if (currentSoundRef.current) {
+      await currentSoundRef.current.unloadAsync().catch(() => {});
+      currentSoundRef.current = null;
+    }
+    if (learnerSoundRef.current) {
+      await learnerSoundRef.current.unloadAsync().catch(() => {});
+      learnerSoundRef.current = null;
+    }
+    Speech.stop();
+  }, [abortActiveRecording]);
+
+  const speakLessonText = useCallback(
+    async (
+      text: string,
+      rate: number,
+      onEnd: () => void
+    ) => {
+      await restorePlaybackAudioMode();
+      Speech.speak(text, {
+        language: 'en-US',
+        pitch: 1.0,
+        rate,
+        onDone: onEnd,
+        onStopped: onEnd,
+        onError: onEnd,
+      });
+    },
+    [restorePlaybackAudioMode]
+  );
+
   // 3. Filter Deck Logic (Categories + Search + Bookmarks)
   const filteredPhrases = useMemo(() => {
     return allPhrases.filter((phrase) => {
@@ -140,40 +218,28 @@ export default function App() {
 
   const currentPhrase: SeedPhrase | undefined = filteredPhrases[safeIndex];
 
+  useEffect(() => {
+    if (filteredPhrases.length === 0) return;
+    setCurrentIndex((prev) => Math.min(prev, filteredPhrases.length - 1));
+  }, [filteredPhrases.length]);
+
+  useEffect(() => {
+    void resetLessonSession();
+  }, [currentPhrase?.id, resetLessonSession]);
+
   // 4. Safe Card Navigation
   const handleNavigate = useCallback(
     (direction: 'next' | 'prev') => {
       if (filteredPhrases.length === 0) return;
       Haptics.selectionAsync();
-      setStep(1);
-      setFeedback(null);
-      setLearnerWaveform([]);
-      setLearnerAudioUri(null);
 
-      if (recordingRef.current) {
-        recordingRef.current.stopAndUnloadAsync().catch(() => {});
-        recordingRef.current = null;
-        setIsRecording(false);
-      }
-
-      if (currentSoundRef.current) {
-        currentSoundRef.current.unloadAsync().catch(() => {});
-        currentSoundRef.current = null;
-        setIsPlayingAudio(false);
-      }
-
-      if (learnerSoundRef.current) {
-        learnerSoundRef.current.unloadAsync().catch(() => {});
-        learnerSoundRef.current = null;
-        setIsPlayingLearnerAudio(false);
-      }
-      Speech.stop();
-
-      if (direction === 'next') {
-        setCurrentIndex((prev) => (prev + 1) % filteredPhrases.length);
-      } else {
-        setCurrentIndex((prev) => (prev - 1 + filteredPhrases.length) % filteredPhrases.length);
-      }
+      setCurrentIndex((prev) => {
+        const at = Math.min(prev, filteredPhrases.length - 1);
+        if (direction === 'next') {
+          return (at + 1) % filteredPhrases.length;
+        }
+        return (at - 1 + filteredPhrases.length) % filteredPhrases.length;
+      });
     },
     [filteredPhrases.length]
   );
@@ -221,25 +287,13 @@ export default function App() {
           }
         });
       } else {
-        Speech.speak(currentPhrase.spoken, {
-          language: 'en-US',
-          pitch: 1.0,
-          rate: speed === 'slow' ? 0.75 : 1.0,
-          onDone: () => setIsPlayingAudio(false),
-          onStopped: () => setIsPlayingAudio(false),
-          onError: () => setIsPlayingAudio(false),
-        });
+        const rate = speed === 'slow' ? 0.75 : 1.0;
+        await speakLessonText(currentPhrase.spoken, rate, () => setIsPlayingAudio(false));
       }
     } catch (err) {
       console.warn('Audio fallback triggered:', err);
-      Speech.speak(currentPhrase.spoken, {
-        language: 'en-US',
-        pitch: 1.0,
-        rate: speed === 'slow' ? 0.75 : 1.0,
-        onDone: () => setIsPlayingAudio(false),
-        onStopped: () => setIsPlayingAudio(false),
-        onError: () => setIsPlayingAudio(false),
-      });
+      const rate = speed === 'slow' ? 0.75 : 1.0;
+      await speakLessonText(currentPhrase.spoken, rate, () => setIsPlayingAudio(false));
     } finally {
       isAudioBusyRef.current = false;
     }
@@ -247,11 +301,13 @@ export default function App() {
 
   // 6. User Recording Playback (Self-Correction Loop)
   async function playLearnerRecording() {
-    if (!learnerAudioUri || isPlayingLearnerAudio) return;
+    if (!learnerAudioUri || isPlayingLearnerAudio || isLearnerPlaybackBusyRef.current) return;
+
+    isLearnerPlaybackBusyRef.current = true;
+    setIsPlayingLearnerAudio(true);
 
     try {
       await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-      setIsPlayingLearnerAudio(true);
 
       if (learnerSoundRef.current) {
         await learnerSoundRef.current.unloadAsync().catch(() => {});
@@ -279,6 +335,8 @@ export default function App() {
     } catch (err) {
       console.error('Failed to play user recording:', err);
       setIsPlayingLearnerAudio(false);
+    } finally {
+      isLearnerPlaybackBusyRef.current = false;
     }
   }
 
@@ -330,11 +388,19 @@ export default function App() {
       );
     } catch (err) {
       console.error('Failed to update mastery in SQLite:', err);
+      setAllPhrases((prev) =>
+        prev.map((p) =>
+          p.id === targetId ? { ...p, isMastered: newMasteryVal === 1 ? 0 : 1 } : p
+        )
+      );
     }
   };
 
   // 9. Recording Lifecycle with Real Audio Metering
   async function startRecording() {
+    if (isRecording || isRecordingBusyRef.current) return;
+    isRecordingBusyRef.current = true;
+
     try {
       await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
       const permission = await Audio.requestPermissionsAsync();
@@ -386,22 +452,30 @@ export default function App() {
     } catch (err) {
       console.error('Failed to start recording:', err);
       setIsRecording(false);
+    } finally {
+      isRecordingBusyRef.current = false;
     }
   }
 
   async function stopRecording() {
+    if (isRecordingBusyRef.current) return;
+    isRecordingBusyRef.current = true;
+
     try {
       await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       setIsRecording(false);
       const activeRecording = recordingRef.current;
-      if (!activeRecording) return;
+      if (!activeRecording) {
+        await restorePlaybackAudioMode();
+        return;
+      }
 
+      recordingRef.current = null;
       await activeRecording.stopAndUnloadAsync();
       const uri = activeRecording.getURI();
       setLearnerAudioUri(uri);
 
-      await Audio.setAudioModeAsync({ allowsRecordingIOS: false });
-      recordingRef.current = null;
+      await restorePlaybackAudioMode();
 
       // Downsample real metered audio into 12 visual bars (or fallback if simulator has no mic input)
       const samples = meteredSamplesRef.current;
@@ -426,6 +500,10 @@ export default function App() {
       setFeedback(`Vocal Stress Match: ${score}%! Tap "Play Your Audio" to compare rhythm.`);
     } catch (err) {
       console.error('Failed to stop recording:', err);
+      setIsRecording(false);
+      await restorePlaybackAudioMode();
+    } finally {
+      isRecordingBusyRef.current = false;
     }
   }
 
@@ -526,12 +604,19 @@ export default function App() {
                 onChangeText={(text) => {
                   setSearchQuery(text);
                   setCurrentIndex(0);
+                  void resetLessonSession();
                 }}
                 clearButtonMode="while-editing"
                 autoCorrect={false}
               />
               {searchQuery.length > 0 && (
-                <TouchableOpacity onPress={() => { setSearchQuery(''); setCurrentIndex(0); }}>
+                <TouchableOpacity
+                  onPress={() => {
+                    setSearchQuery('');
+                    setCurrentIndex(0);
+                    void resetLessonSession();
+                  }}
+                >
                   <X color="#94a3b8" size={16} />
                 </TouchableOpacity>
               )}
@@ -557,6 +642,7 @@ export default function App() {
                     onPress={() => {
                       setSelectedCategory(cat.id as CategoryFilter);
                       setCurrentIndex(0);
+                      void resetLessonSession();
                     }}
                     style={[styles.categoryPill, selectedCategory === cat.id && styles.categoryPillActive]}
                   >
@@ -634,6 +720,12 @@ export default function App() {
                         <Sparkles color="#0284c7" size={16} />
                         <Text style={styles.tipText}>{currentPhrase.logicTip}</Text>
                       </View>
+                    )}
+
+                    {tone !== 'casual' && (
+                      <Text style={styles.tonePracticeNote}>
+                        Listen and practice (steps 3–4) use the casual reduction: "{currentPhrase.spoken}"
+                      </Text>
                     )}
 
                     <View style={styles.toneSelector}>
@@ -760,7 +852,13 @@ export default function App() {
                       </View>
                     )}
 
-                    <TouchableOpacity style={styles.finishBtn} onPress={() => setStep(5)}>
+                    <TouchableOpacity
+                      style={styles.finishBtn}
+                      onPress={async () => {
+                        await abortActiveRecording();
+                        setStep(5);
+                      }}
+                    >
                       <Text style={styles.finishBtnText}>Complete Practice</Text>
                     </TouchableOpacity>
                   </View>
