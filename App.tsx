@@ -42,8 +42,8 @@ import {
   AppSettings,
   isPhraseReviewDue,
   syncMasteryReviewState,
-  evaluateAchievements,
   getMasteredCountByCategory,
+  localDateKey,
   isCategoryUnlocked,
   CATEGORY_UNLOCK,
   getDailyChallengePhraseId,
@@ -339,6 +339,10 @@ function SpeakEZApp() {
       };
 
       const settle = (resolve: () => void) => {
+        if (playbackEpochRef.current !== epoch) {
+          resolve();
+          return;
+        }
         release();
         spokenPlaybackEndRef.current = null;
         resolve();
@@ -363,13 +367,26 @@ function SpeakEZApp() {
             rate,
             shouldCorrectPitch: true,
           });
+          if (playbackEpochRef.current !== epoch) {
+            await sound.unloadAsync().catch(() => {});
+            isAudioBusyRef.current = false;
+            setIsPlayingAudio(false);
+            return;
+          }
           currentSoundRef.current = sound;
 
           await new Promise<void>((resolve) => {
             const finish = () => settle(resolve);
             spokenPlaybackEndRef.current = finish;
             sound.setOnPlaybackStatusUpdate((status) => {
-              if (playbackEpochRef.current !== epoch) return;
+              if (playbackEpochRef.current !== epoch) {
+                sound.unloadAsync().catch(() => {});
+                if (currentSoundRef.current === sound) {
+                  currentSoundRef.current = null;
+                }
+                finish();
+                return;
+              }
               if (status.isLoaded && status.didJustFinish) {
                 sound.unloadAsync().catch(() => {});
                 currentSoundRef.current = null;
@@ -541,6 +558,13 @@ function SpeakEZApp() {
         [newMasteryVal, targetId]
       );
       await syncMasteryReviewState(targetId, newMasteryVal);
+      const updated = await db.getFirstAsync<SeedPhrase>(
+        'SELECT * FROM phrases WHERE id = ?;',
+        [targetId]
+      );
+      if (updated) {
+        setAllPhrases((prev) => prev.map((p) => (p.id === targetId ? updated : p)));
+      }
       const stats = await getPracticeStats();
       const mastered = await getMasteredCountByCategory();
       setMasteredByCategory(mastered);
@@ -563,20 +587,19 @@ function SpeakEZApp() {
     setIsLoggingPractice(true);
     try {
       const beforeGoal = practiceStats?.dailyGoalMet ?? false;
-      const stats = await logPhrasePractice(currentPhrase.id);
+      const { stats, newBadgeTitles } = await logPhrasePractice(currentPhrase.id);
       await markDailyChallengeComplete(currentPhrase.id);
       setPracticeStats(stats);
       const badgeRows = await getAchievements();
       setAchievements(badgeRows);
-      const todayKey = new Date().toISOString().slice(0, 10);
+      const todayKey = localDateKey();
       if (!beforeGoal && stats.dailyGoalMet && goalCelebratedTodayRef.current !== todayKey) {
         goalCelebratedTodayRef.current = todayKey;
         setShowGoalCelebration(true);
         await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       }
-      const newlyUnlocked = await evaluateAchievements(stats);
-      if (newlyUnlocked.length > 0) {
-        setNewBadgeToast(newlyUnlocked[0]);
+      if (newBadgeTitles.length > 0) {
+        setNewBadgeToast(newBadgeTitles[0]);
       }
       const db = await getDatabase();
       const refreshed = await db.getAllAsync<SeedPhrase>('SELECT * FROM phrases ORDER BY id ASC;');
@@ -614,12 +637,21 @@ function SpeakEZApp() {
     Haptics.selectionAsync();
     setSelectedCategory('all');
     setSearchQuery('');
-    const idx = allPhrases.findIndex((p) => p.id === dailyChallengeId);
-    if (idx >= 0) {
-      setCurrentIndex(idx);
+    let filteredIdx = 0;
+    let found = false;
+    for (const phrase of allPhrases) {
+      if (!isCategoryUnlocked(phrase.category, masteredByCategory)) continue;
+      if (phrase.id === dailyChallengeId) {
+        found = true;
+        break;
+      }
+      filteredIdx += 1;
+    }
+    if (found) {
+      setCurrentIndex(filteredIdx);
       setStep(1);
     }
-  }, [dailyChallengeId, allPhrases]);
+  }, [dailyChallengeId, allPhrases, masteredByCategory]);
 
   // 9. Recording Lifecycle with Real Audio Metering
   async function startRecording() {
@@ -721,8 +753,13 @@ function SpeakEZApp() {
 
       setLearnerWaveform(bars);
 
-      if (uri && currentPhrase) {
-        const assessment = await assessRecordingForPhrase(uri, currentPhrase, tone as PhraseTone);
+      const phraseAtStop = currentPhrase;
+      const toneAtStop = tone as PhraseTone;
+      const phraseIdAtStop = phraseAtStop?.id ?? null;
+
+      if (uri && phraseAtStop) {
+        const assessment = await assessRecordingForPhrase(uri, phraseAtStop, toneAtStop);
+        if (phraseIdAtStop !== activePhraseIdRef.current) return;
         if (assessment) {
           setLastAssessment(assessment);
           const sourceLabel =
@@ -742,9 +779,13 @@ function SpeakEZApp() {
         setFeedback(`No recording captured.${volumeHint} Try again, then use Shadow compare.`);
       }
 
-      if (appSettings?.autoPlayModelAfterRecord !== false && currentPhrase) {
-        const spokenText = getPhraseVariant(currentPhrase, tone as PhraseTone);
-        await playSpokenAudio(currentPhrase.id, spokenText, 'slow');
+      if (
+        appSettings?.autoPlayModelAfterRecord !== false &&
+        phraseAtStop &&
+        phraseIdAtStop === activePhraseIdRef.current
+      ) {
+        const spokenText = getPhraseVariant(phraseAtStop, toneAtStop);
+        await playSpokenAudio(phraseAtStop.id, spokenText, 'slow');
       }
     } catch (err) {
       console.error('Failed to stop recording:', err);

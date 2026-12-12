@@ -110,18 +110,16 @@ function tokenMatchStatus(expected: string, pool: Map<string, number>): WordHigh
 }
 
 export function buildWordHighlights(primaryLine: string, transcript: string): WordHighlight[] {
-  const display = squash(primaryLine).split(/\s+/).filter(Boolean);
   const expected = reductionTokens(primaryLine);
   const pool = new Map<string, number>();
   for (const t of reductionTokens(transcript)) {
     pool.set(t, (pool.get(t) ?? 0) + 1);
   }
 
-  return display.map((word, idx) => {
-    const norm = expected[idx] ?? reductionTokens(word)[0] ?? word;
-    const status = tokenMatchStatus(norm, pool);
-    return { word, status };
-  });
+  return expected.map((token) => ({
+    word: token,
+    status: tokenMatchStatus(token, pool),
+  }));
 }
 
 export function highlightsFromAzureAccuracy(
@@ -158,23 +156,8 @@ export function evaluateReductionAttempt(
   extraVariants: string[],
   transcript: string
 ): ReductionEvaluation {
-  const variants = [primarySpoken, ...extraVariants]
-    .map((v) => v.trim())
-    .filter(Boolean);
-  const unique = [...new Set(variants)];
-
-  let best = scoreVariant(unique[0], transcript);
-  let bestVariant = unique[0];
-
-  for (const variant of unique.slice(1)) {
-    const attempt = scoreVariant(variant, transcript);
-    if (attempt.scorePercent > best.scorePercent) {
-      best = attempt;
-      bestVariant = variant;
-    }
-  }
-
-  const wordHighlights = buildWordHighlights(bestVariant, transcript);
+  const best = scoreVariant(primarySpoken, transcript);
+  const wordHighlights = buildWordHighlights(primarySpoken, transcript);
 
   const literal = scoreWordMatch(primarySpoken, transcript);
   const overArticulated =
@@ -184,7 +167,7 @@ export function evaluateReductionAttempt(
 
   return {
     ...best,
-    bestVariant,
+    bestVariant: primarySpoken,
     wordHighlights,
     overArticulated,
   };

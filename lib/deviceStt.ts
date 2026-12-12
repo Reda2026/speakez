@@ -3,8 +3,6 @@
  * Requires an EAS dev/production build — not available in Expo Go.
  */
 
-import { Platform } from 'react-native';
-
 type SpeechModule = {
   getPermissionsAsync: () => Promise<{ granted?: boolean; status?: string }>;
   requestPermissionsAsync: () => Promise<{ granted?: boolean; status?: string }>;
@@ -80,17 +78,9 @@ export async function transcribeRecordingOnDevice(localUri: string): Promise<str
 
     const resultListener = speech.addListener('result', (raw) => {
       const event = raw as ResultEvent;
-      const chunk =
-        event.results
-          ?.map((r) => r.transcript ?? '')
-          .join(' ')
-          .trim() ?? '';
-      if (!chunk) return;
-      if (event.isFinal) {
-        finalText = `${finalText} ${chunk}`.trim();
-      } else {
-        finalText = chunk;
-      }
+      const top = event.results?.[0]?.transcript?.trim() ?? '';
+      if (!top) return;
+      finalText = top;
     });
 
     const endListener = speech.addListener('end', () => {
@@ -109,7 +99,7 @@ export async function transcribeRecordingOnDevice(localUri: string): Promise<str
       .start({
         lang: 'en-US',
         interimResults: true,
-        requiresOnDeviceRecognition: Platform.OS === 'ios',
+        requiresOnDeviceRecognition: true,
         addsPunctuation: false,
         audioSource: {
           uri: localUri,

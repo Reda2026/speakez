@@ -531,7 +531,7 @@ export interface PracticeStats {
   dailyGoalMet: boolean;
 }
 
-function localDateKey(date = new Date()): string {
+export function localDateKey(date = new Date()): string {
   const y = date.getFullYear();
   const m = String(date.getMonth() + 1).padStart(2, '0');
   const d = String(date.getDate()).padStart(2, '0');
@@ -823,12 +823,15 @@ export function isPhraseReviewDue(phrase: Pick<SeedPhrase, 'next_review_at'>, to
 }
 
 async function countReviewDue(db: SQLite.SQLiteDatabase, today: string): Promise<number> {
-  const row = await db.getFirstAsync<{ c: number }>(
-    `SELECT COUNT(*) AS c FROM phrases
-     WHERE next_review_at IS NULL OR next_review_at <= ?;`,
-    [today]
+  const mastered = await getMasteredCountByCategory();
+  const rows = await db.getAllAsync<{ category: PhraseCategory; next_review_at: string | null }>(
+    `SELECT category, next_review_at FROM phrases;`
   );
-  return row?.c ?? 0;
+  return (rows ?? []).filter(
+    (row) =>
+      isCategoryUnlocked(row.category, mastered) &&
+      isPhraseReviewDue({ next_review_at: row.next_review_at }, today)
+  ).length;
 }
 
 export async function syncMasteryReviewState(phraseId: string, isMastered: number): Promise<void> {
@@ -881,7 +884,7 @@ export async function unlockAchievementIfNeeded(id: string): Promise<boolean> {
 }
 
 export async function evaluateAchievements(stats: PracticeStats): Promise<string[]> {
-  const unlocked: string[] = [];
+  const unlockedTitles: string[] = [];
   const checks: [string, boolean][] = [
     ['first_lesson', stats.lessonsToday >= 1],
     ['streak_3', stats.streakDays >= 3],
@@ -893,11 +896,16 @@ export async function evaluateAchievements(stats: PracticeStats): Promise<string
     ['review_due_clear', stats.reviewDueCount === 0 && stats.totalCount > 0],
   ];
   for (const [id, ok] of checks) {
-    if (ok && (await unlockAchievementIfNeeded(id))) {
-      unlocked.push(id);
-    }
+    if (!ok || !(await unlockAchievementIfNeeded(id))) continue;
+    const def = ACHIEVEMENT_CATALOG.find((item) => item.id === id);
+    unlockedTitles.push(def?.title ?? id);
   }
-  return unlocked;
+  return unlockedTitles;
+}
+
+export interface PracticeLogResult {
+  stats: PracticeStats;
+  newBadgeTitles: string[];
 }
 
 export async function getPracticeStats(): Promise<PracticeStats> {
@@ -950,7 +958,7 @@ export async function getPracticeStats(): Promise<PracticeStats> {
   };
 }
 
-export async function logPhrasePractice(phraseId: string): Promise<PracticeStats> {
+export async function logPhrasePractice(phraseId: string): Promise<PracticeLogResult> {
   const db = await getDatabase();
   const today = localDateKey();
 
@@ -992,6 +1000,6 @@ export async function logPhrasePractice(phraseId: string): Promise<PracticeStats
 
   await advancePhraseReviewSchedule(phraseId);
   const stats = await getPracticeStats();
-  await evaluateAchievements(stats);
-  return stats;
+  const newBadgeTitles = await evaluateAchievements(stats);
+  return { stats, newBadgeTitles };
 }

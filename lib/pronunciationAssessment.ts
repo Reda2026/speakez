@@ -18,11 +18,10 @@ import {
   formatReductionFeedback,
 } from './pronunciationRubric';
 import type { SeedPhrase, PhraseTone } from './dbSeed';
-import { getPhraseVariant, getPhraseDbVariants } from './dbSeed';
+import { getPhraseVariant, parseJsonStringArray } from './dbSeed';
 
-export function getPhraseAcceptableVariants(phrase: SeedPhrase, activeTone: PhraseTone): string[] {
-  const primary = getPhraseVariant(phrase, activeTone);
-  return getPhraseDbVariants(phrase).filter((line) => line.trim() !== primary.trim());
+export function getPhraseAcceptableVariants(phrase: SeedPhrase, _activeTone: PhraseTone): string[] {
+  return parseJsonStringArray(phrase.acceptable_variants);
 }
 
 function deviceAssessment(
