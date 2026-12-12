@@ -606,12 +606,17 @@ function SpeakEZApp() {
       }
     } catch (err) {
       console.error('Failed to stop recording:', err);
-      await activeRecording.stopAndUnloadAsync().catch(() => {});
-      if (recordingRef.current === activeRecording) {
-        recordingRef.current = null;
+      try {
+        await activeRecording.stopAndUnloadAsync();
+        unloadSucceeded = true;
+        await Audio.setAudioModeAsync({ allowsRecordingIOS: false }).catch(() => {});
+      } catch (retryErr) {
+        console.warn('Retry stop recording failed; keeping recorder handle for another stop tap:', retryErr);
+        Alert.alert(
+          'Could not finish recording',
+          'Tap stop again to end this take. If it keeps failing, switch cards and try a new phrase.'
+        );
       }
-      setIsRecording(false);
-      await Audio.setAudioModeAsync({ allowsRecordingIOS: false }).catch(() => {});
     } finally {
       isFinalizingRecordingRef.current = false;
       setIsFinalizingRecording(false);
