@@ -83,6 +83,10 @@ function SpeakEZApp() {
     playbackGenerationRef.current += 1;
   }, []);
 
+  const bumpFeedbackSessionOnly = useCallback(() => {
+    feedbackSessionRef.current += 1;
+  }, []);
+
   const unloadActiveSounds = useCallback(async () => {
     if (currentSoundRef.current) {
       await currentSoundRef.current.unloadAsync().catch(() => {});
@@ -484,7 +488,6 @@ function SpeakEZApp() {
   async function startRecording() {
     if (isFinalizingRecordingRef.current) return;
     try {
-      invalidateFeedbackSession();
       await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
       const permission = await Audio.requestPermissionsAsync();
       if (permission.status !== 'granted') {
@@ -492,6 +495,7 @@ function SpeakEZApp() {
         return;
       }
 
+      bumpFeedbackSessionOnly();
       await interruptAllPlayback();
 
       await Audio.setAudioModeAsync({
@@ -540,19 +544,14 @@ function SpeakEZApp() {
       await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
 
       await activeRecording.stopAndUnloadAsync();
+      await Audio.setAudioModeAsync({ allowsRecordingIOS: false }).catch(() => {});
+
       if (feedbackSession !== feedbackSessionRef.current) {
         return;
       }
 
       const uri = activeRecording.getURI();
       setLearnerAudioUri(uri);
-
-      await Audio.setAudioModeAsync({ allowsRecordingIOS: false });
-      if (feedbackSession !== feedbackSessionRef.current) {
-        return;
-      }
-      recordingRef.current = null;
-      setIsRecording(false);
 
       // Downsample real metered audio into 12 visual bars (or fallback if simulator has no mic input)
       const samples = meteredSamplesRef.current;
@@ -607,6 +606,10 @@ function SpeakEZApp() {
     } catch (err) {
       console.error('Failed to stop recording:', err);
     } finally {
+      if (recordingRef.current === activeRecording) {
+        recordingRef.current = null;
+      }
+      setIsRecording(false);
       isFinalizingRecordingRef.current = false;
       setIsFinalizingRecording(false);
     }
