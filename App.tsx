@@ -606,6 +606,12 @@ function SpeakEZApp() {
       }
     } catch (err) {
       console.error('Failed to stop recording:', err);
+      await activeRecording.stopAndUnloadAsync().catch(() => {});
+      if (recordingRef.current === activeRecording) {
+        recordingRef.current = null;
+      }
+      setIsRecording(false);
+      await Audio.setAudioModeAsync({ allowsRecordingIOS: false }).catch(() => {});
     } finally {
       isFinalizingRecordingRef.current = false;
       setIsFinalizingRecording(false);
