@@ -4,7 +4,6 @@ import {
   Text,
   View,
   TouchableOpacity,
-  SafeAreaView,
   ScrollView,
   Dimensions,
   Alert,
@@ -14,6 +13,7 @@ import {
   KeyboardAvoidingView,
   StatusBar as RNStatusBar,
 } from 'react-native';
+import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Audio } from 'expo-av';
@@ -36,14 +36,15 @@ import {
   logPhrasePractice,
   PracticeStats,
 } from './lib/dbSeed';
-import { getPhraseAudio } from './lib/audioMap';
+import { resolvePhraseAudio, warmBundledAudioCache } from './lib/audioMap';
+import { assessPronunciationFromRecording, isCloudAsrConfigured } from './lib/cloudAsr';
 
 const { width } = Dimensions.get('window');
 const IS_TABLET = width >= 768;
 
 type CategoryFilter = 'all' | 'bookmarks' | 'needs_practice' | PhraseCategory;
 
-export default function App() {
+function SpeakEZApp() {
   const [allPhrases, setAllPhrases] = useState<SeedPhrase[]>([]);
   const [selectedCategory, setSelectedCategory] = useState<CategoryFilter>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -98,6 +99,10 @@ export default function App() {
   useEffect(() => {
     refreshPhraseLibrary();
   }, [refreshPhraseLibrary]);
+
+  useEffect(() => {
+    warmBundledAudioCache().catch(() => {});
+  }, []);
 
   // 2. Cleanup Audio & Recording Only on Component Unmount
   useEffect(() => {
@@ -223,7 +228,7 @@ export default function App() {
         await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
         await stopActivePlayback();
 
-        const localSource = getPhraseAudio(phraseId, speed);
+        const localSource = await resolvePhraseAudio(phraseId, speed);
         const rate = speed === 'slow' ? 0.75 : 1.0;
 
         if (localSource) {
@@ -516,9 +521,22 @@ export default function App() {
           : 'Recording is quiet — move closer to the mic and try again.';
 
       setLearnerWaveform(bars);
-      setFeedback(
-        `Rhythm check (mic levels only, not pronunciation): ${rhythmNote} Use "Shadow compare" to hear model then you.`
-      );
+
+      const rhythmFeedback = `Rhythm check (mic levels only, not pronunciation): ${rhythmNote} Use "Shadow compare" to hear model then you.`;
+
+      if (uri && currentPhrase) {
+        const expectedSpeech = getPhraseVariant(currentPhrase, tone as PhraseTone);
+        const cloudAssessment = await assessPronunciationFromRecording(uri, expectedSpeech);
+        if (cloudAssessment) {
+          setFeedback(cloudAssessment.feedback);
+          return;
+        }
+      }
+
+      const asrHint = isCloudAsrConfigured()
+        ? ' Cloud scoring unavailable — using rhythm check.'
+        : '';
+      setFeedback(`${rhythmFeedback}${asrHint}`);
     } catch (err) {
       console.error('Failed to stop recording:', err);
     }
@@ -834,7 +852,14 @@ export default function App() {
                 {/* STEP 4: SAY IT (Recording & Self-Playback Comparison) */}
                 {step === 4 && (
                   <View style={styles.stepBody}>
-                    <Text style={styles.subLabel}>Record & Match Rhythm</Text>
+                    <Text style={styles.subLabel}>
+                      {isCloudAsrConfigured() ? 'Record & speech match' : 'Record & match rhythm'}
+                    </Text>
+                    {!isCloudAsrConfigured() && (
+                      <Text style={styles.asrHintText}>
+                        Optional: set EXPO_PUBLIC_ASR_PROXY_URL for cloud word-match scoring (see README).
+                      </Text>
+                    )}
                     <Text style={[styles.spokenText, { fontSize: textSize + 6 }]}>"{spokenLine}"</Text>
 
                     <View style={styles.waveformContainer}>
@@ -1142,6 +1167,7 @@ const styles = StyleSheet.create({
   stepBadge: { fontSize: 11, fontWeight: '800', color: '#0d5c75', backgroundColor: '#f0fdf4', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12 },
   stepBody: { alignItems: 'center', gap: 16 },
   subLabel: { fontSize: 12, fontWeight: '700', color: '#94a3b8', textTransform: 'uppercase' },
+  asrHintText: { fontSize: 11, color: '#64748b', marginTop: 4, lineHeight: 16 },
   mainText: { fontWeight: '700', color: '#0f172a', textAlign: 'center' },
   spokenText: { fontWeight: '900', color: '#0f172a', textAlign: 'center' },
   phoneticText: { fontSize: 13, color: '#64748b', fontFamily: 'monospace' },
@@ -1200,3 +1226,11 @@ const styles = StyleSheet.create({
   actionBtn: { width: '100%', backgroundColor: '#0d5c75', paddingVertical: 16, borderRadius: 18, flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: 8 },
   actionBtnText: { color: '#ffffff', fontWeight: '800', fontSize: 15 },
 });
+
+export default function App() {
+  return (
+    <SafeAreaProvider>
+      <SpeakEZApp />
+    </SafeAreaProvider>
+  );
+}

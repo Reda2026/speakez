@@ -12,27 +12,22 @@ silentFrame[3] = 0x64;
 
 const SILENT_MP3 = Buffer.concat(Array(55).fill(silentFrame));
 
-const requiredFiles = [
-  'pk001_fast.mp3',
-  'pk001_slow.mp3',
-  'pk002_fast.mp3',
-  'pk002_slow.mp3',
-  'pk003_fast.mp3',
-  'pk003_slow.mp3',
-  'pk004_fast.mp3',
-  'pk004_slow.mp3',
-  'pk005_fast.mp3',
-  'pk005_slow.mp3',
-  'pk006_fast.mp3',
-  'pk006_slow.mp3',
-];
+const phraseIndices = ['001', '002', '003', '004', '005', '006', '007', '008', '009', '010'];
+
+const requiredFiles = phraseIndices.flatMap((idx) => [`pk${idx}_fast.mp3`, `pk${idx}_slow.mp3`]);
 
 if (!fs.existsSync(audioDir)) {
   fs.mkdirSync(audioDir, { recursive: true });
 }
 
 for (const file of requiredFiles) {
-  fs.writeFileSync(path.join(audioDir, file), SILENT_MP3);
+  const dest = path.join(audioDir, file);
+  if (fs.existsSync(dest)) {
+    continue;
+  }
+  fs.writeFileSync(dest, SILENT_MP3);
 }
 
-console.log(`Generated ${requiredFiles.length} valid silent MP3 placeholders in assets/audio/`);
+console.log(
+  `Ensured ${requiredFiles.length} MP3 slots in assets/audio/ (existing studio files left unchanged).`
+);
