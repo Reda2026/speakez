@@ -263,8 +263,8 @@ export async function getPracticeStats(): Promise<PracticeStats> {
   );
 
   const practicedTodayRow = await db.getFirstAsync<{ c: number }>(
-    `SELECT COUNT(*) AS c FROM practice_log WHERE practiced_at LIKE ?;`,
-    [`${today}%`]
+    `SELECT COUNT(*) AS c FROM practice_log WHERE practiced_at = ?;`,
+    [today]
   );
 
   const meta = await db.getFirstAsync<{ value: string }>(
@@ -291,12 +291,11 @@ export async function getPracticeStats(): Promise<PracticeStats> {
 export async function logPhrasePractice(phraseId: string): Promise<PracticeStats> {
   const db = await getDatabase();
   const today = localDateKey();
-  const nowIso = new Date().toISOString();
 
   await db.withTransactionAsync(async () => {
     await db.runAsync(
       `INSERT INTO practice_log (phrase_id, practiced_at) VALUES (?, ?);`,
-      [phraseId, nowIso]
+      [phraseId, today]
     );
 
     const lastMeta = await db.getFirstAsync<{ value: string }>(
