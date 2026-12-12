@@ -539,11 +539,12 @@ function SpeakEZApp() {
     isFinalizingRecordingRef.current = true;
     setIsFinalizingRecording(true);
     const feedbackSession = feedbackSessionRef.current;
+    let unloadSucceeded = false;
 
     try {
-      await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-
       await activeRecording.stopAndUnloadAsync();
+      unloadSucceeded = true;
+      await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       await Audio.setAudioModeAsync({ allowsRecordingIOS: false }).catch(() => {});
 
       if (feedbackSession !== feedbackSessionRef.current) {
@@ -606,12 +607,12 @@ function SpeakEZApp() {
     } catch (err) {
       console.error('Failed to stop recording:', err);
     } finally {
-      if (recordingRef.current === activeRecording) {
-        recordingRef.current = null;
-      }
-      setIsRecording(false);
       isFinalizingRecordingRef.current = false;
       setIsFinalizingRecording(false);
+      if (unloadSucceeded && recordingRef.current === activeRecording) {
+        recordingRef.current = null;
+        setIsRecording(false);
+      }
     }
   }
 
