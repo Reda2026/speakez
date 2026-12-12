@@ -542,6 +542,8 @@ function SpeakEZApp() {
       );
       await syncMasteryReviewState(targetId, newMasteryVal);
       const stats = await getPracticeStats();
+      const mastered = await getMasteredCountByCategory();
+      setMasteredByCategory(mastered);
       setPracticeStats(stats);
       const badgeRows = await getAchievements();
       setAchievements(badgeRows);
@@ -1355,10 +1357,13 @@ function SpeakEZApp() {
                     <TouchableOpacity
                       style={styles.finishBtn}
                       onPress={handleCompletePractice}
+                      disabled={isLoggingPractice}
                       accessibilityRole="button"
                       accessibilityLabel="Complete practice for this phrase"
                     >
-                      <Text style={styles.finishBtnText}>Complete Practice</Text>
+                      <Text style={styles.finishBtnText}>
+                        {isLoggingPractice ? 'Saving…' : 'See results'}
+                      </Text>
                     </TouchableOpacity>
                   </View>
                 )}
