@@ -227,9 +227,7 @@ export default function App() {
     const phraseId = currentPhrase?.id;
     if (phraseId === previousPhraseIdRef.current) return;
     previousPhraseIdRef.current = phraseId;
-    if (phraseId !== undefined) {
-      void resetLessonSession();
-    }
+    void resetLessonSession();
   }, [currentPhrase?.id, resetLessonSession]);
 
   // 4. Safe Card Navigation
@@ -310,9 +308,8 @@ export default function App() {
       const rate = speed === 'slow' ? 0.75 : 1.0;
       await speakLessonText(currentPhrase.spoken, rate, epoch, () => setIsPlayingAudio(false));
     } finally {
-      isAudioBusyRef.current = false;
-      if (epoch !== lessonEpochRef.current) {
-        setIsPlayingAudio(false);
+      if (epoch === lessonEpochRef.current) {
+        isAudioBusyRef.current = false;
       }
     }
   }
@@ -345,7 +342,6 @@ export default function App() {
       );
       if (epoch !== lessonEpochRef.current) {
         await sound.unloadAsync().catch(() => {});
-        setIsPlayingLearnerAudio(false);
         return;
       }
       learnerSoundRef.current = sound;
@@ -444,21 +440,29 @@ export default function App() {
       if (epoch !== lessonEpochRef.current) return;
 
       if (currentSoundRef.current) {
+        if (epoch !== lessonEpochRef.current) return;
         await currentSoundRef.current.unloadAsync().catch(() => {});
         currentSoundRef.current = null;
-        setIsPlayingAudio(false);
+        if (epoch === lessonEpochRef.current) {
+          setIsPlayingAudio(false);
+        }
       }
       if (learnerSoundRef.current) {
+        if (epoch !== lessonEpochRef.current) return;
         await learnerSoundRef.current.unloadAsync().catch(() => {});
         learnerSoundRef.current = null;
-        setIsPlayingLearnerAudio(false);
+        if (epoch === lessonEpochRef.current) {
+          setIsPlayingLearnerAudio(false);
+        }
       }
+      if (epoch !== lessonEpochRef.current) return;
       Speech.stop();
 
       await Audio.setAudioModeAsync({
         allowsRecordingIOS: true,
         playsInSilentModeIOS: true,
       });
+      if (epoch !== lessonEpochRef.current) return;
 
       meteredSamplesRef.current = [];
       const recordingOptions: Audio.RecordingOptions = {
