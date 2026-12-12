@@ -75,7 +75,7 @@ export default function App() {
   const shadowSequenceRef = useRef<number>(0);
   const spokenPlaybackEndRef = useRef<(() => void) | null>(null);
   const learnerPlaybackEndRef = useRef<(() => void) | null>(null);
-  const interruptInFlightRef = useRef<Promise<void> | null>(null);
+  const interruptChainRef = useRef<Promise<void>>(Promise.resolve());
   const activePhraseIdRef = useRef<string | null>(null);
 
   const nativeWaveform = useMemo(() => [30, 60, 45, 90, 75, 100, 50, 85, 40, 65, 80, 35], []);
@@ -185,9 +185,7 @@ export default function App() {
   }, []);
 
   const awaitPlaybackGate = useCallback(async () => {
-    if (interruptInFlightRef.current) {
-      await interruptInFlightRef.current;
-    }
+    await interruptChainRef.current;
   }, []);
 
   const interruptAllPlayback = useCallback(async () => {
@@ -224,15 +222,9 @@ export default function App() {
       ]);
     };
 
-    const running = task();
-    interruptInFlightRef.current = running;
-    try {
-      await running;
-    } finally {
-      if (interruptInFlightRef.current === running) {
-        interruptInFlightRef.current = null;
-      }
-    }
+    const chained = interruptChainRef.current.then(task, task);
+    interruptChainRef.current = chained.catch(() => {});
+    await chained;
   }, []);
 
   useEffect(() => {
