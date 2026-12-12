@@ -1,0 +1,84 @@
+# --- Secrets & credentials (do not commit) ---
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+**/secrets/
+**/credentials/
+*credentials*.json
+*service-account*.json
+*.keystore
+*.jks
+google-services.json
+GoogleService-Info.plist
+
+# --- OS & editors ---
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json.example
+
+# --- Logs & temp ---
+*.log
+logs/
+tmp/
+temp/
+.cache/
+
+# --- Node / web ---
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+dist/
+build/
+.next/
+out/
+coverage/
+.turbo/
+*.tsbuildinfo
+
+# --- Expo / React Native ---
+.expo/
+.expo-shared/
+web-build/
+.metro-health-check*
+
+# --- Android ---
+android/
+*.apk
+*.aab
+local.properties
+.cxx/
+
+# --- iOS ---
+ios/
+Pods/
+*.xcworkspace
+!default.xcworkspace
+DerivedData/
+*.pbxuser
+!default.pbxuser
+*.mode1v3
+!default.mode1v3
+*.mode2v3
+!default.mode2v3
+*.perspectivev3
+!default.perspectivev3
+xcuserdata/
+
+# --- Python (optional tooling) ---
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# --- Supabase local ---
+supabase/.branches/
+supabase/.temp/
