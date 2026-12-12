@@ -75,6 +75,7 @@ export default function App() {
   const shadowSequenceRef = useRef<number>(0);
   const spokenPlaybackEndRef = useRef<(() => void) | null>(null);
   const learnerPlaybackEndRef = useRef<(() => void) | null>(null);
+  const interruptInFlightRef = useRef<Promise<void> | null>(null);
   const activePhraseIdRef = useRef<string | null>(null);
 
   const nativeWaveform = useMemo(() => [30, 60, 45, 90, 75, 100, 50, 85, 40, 65, 80, 35], []);
@@ -183,25 +184,55 @@ export default function App() {
     }
   }, []);
 
+  const awaitPlaybackGate = useCallback(async () => {
+    if (interruptInFlightRef.current) {
+      await interruptInFlightRef.current;
+    }
+  }, []);
+
   const interruptAllPlayback = useCallback(async () => {
-    playbackEpochRef.current += 1;
-    shadowSequenceRef.current += 1;
-    spokenPlaybackEndRef.current?.();
-    spokenPlaybackEndRef.current = null;
-    learnerPlaybackEndRef.current?.();
-    learnerPlaybackEndRef.current = null;
-    isAudioBusyRef.current = false;
-    setIsPlayingAudio(false);
-    setIsPlayingLearnerAudio(false);
-    if (currentSoundRef.current) {
-      await currentSoundRef.current.unloadAsync().catch(() => {});
-      currentSoundRef.current = null;
+    const task = async () => {
+      Speech.stop();
+
+      const staleSpokenEnd = spokenPlaybackEndRef.current;
+      const staleLearnerEnd = learnerPlaybackEndRef.current;
+      const staleCurrentSound = currentSoundRef.current;
+      const staleLearnerSound = learnerSoundRef.current;
+
+      playbackEpochRef.current += 1;
+      shadowSequenceRef.current += 1;
+
+      staleSpokenEnd?.();
+      staleLearnerEnd?.();
+      spokenPlaybackEndRef.current = null;
+      learnerPlaybackEndRef.current = null;
+
+      isAudioBusyRef.current = false;
+      setIsPlayingAudio(false);
+      setIsPlayingLearnerAudio(false);
+
+      if (currentSoundRef.current === staleCurrentSound) {
+        currentSoundRef.current = null;
+      }
+      if (learnerSoundRef.current === staleLearnerSound) {
+        learnerSoundRef.current = null;
+      }
+
+      await Promise.all([
+        staleCurrentSound?.unloadAsync().catch(() => {}),
+        staleLearnerSound?.unloadAsync().catch(() => {}),
+      ]);
+    };
+
+    const running = task();
+    interruptInFlightRef.current = running;
+    try {
+      await running;
+    } finally {
+      if (interruptInFlightRef.current === running) {
+        interruptInFlightRef.current = null;
+      }
     }
-    if (learnerSoundRef.current) {
-      await learnerSoundRef.current.unloadAsync().catch(() => {});
-      learnerSoundRef.current = null;
-    }
-    Speech.stop();
   }, []);
 
   useEffect(() => {
@@ -243,26 +274,35 @@ export default function App() {
       casualSpoken: string,
       speed: 'fast' | 'slow'
     ): Promise<void> => {
-      if (isAudioBusyRef.current) return;
-
+      await awaitPlaybackGate();
       const epoch = playbackEpochRef.current;
+      const isStale = () => playbackEpochRef.current !== epoch;
+
       isAudioBusyRef.current = true;
       setIsPlayingAudio(true);
 
       const release = () => {
-        if (playbackEpochRef.current !== epoch) return;
+        if (isStale()) return;
         isAudioBusyRef.current = false;
         setIsPlayingAudio(false);
       };
 
-      const settle = (resolve: () => void) => {
-        release();
-        spokenPlaybackEndRef.current = null;
+      const settle = (resolve: () => void, finishHandler: () => void) => {
+        if (!isStale()) {
+          release();
+          if (spokenPlaybackEndRef.current === finishHandler) {
+            spokenPlaybackEndRef.current = null;
+          }
+        }
         resolve();
       };
 
       try {
         await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+        if (isStale()) {
+          release();
+          return;
+        }
 
         const bundledClip = getPhraseAudio(phraseId, speed);
         const localSource =
@@ -274,23 +314,34 @@ export default function App() {
             playsInSilentModeIOS: true,
             allowsRecordingIOS: false,
           });
+          if (isStale()) {
+            release();
+            return;
+          }
 
           const { sound } = await Audio.Sound.createAsync(localSource, {
             shouldPlay: true,
             rate,
             shouldCorrectPitch: true,
           });
+          if (isStale()) {
+            await sound.unloadAsync().catch(() => {});
+            release();
+            return;
+          }
           currentSoundRef.current = sound;
 
           await new Promise<void>((resolve) => {
-            const finish = () => settle(resolve);
+            const finish = () => settle(resolve, finish);
             spokenPlaybackEndRef.current = finish;
             sound.setOnPlaybackStatusUpdate((status) => {
-              if (playbackEpochRef.current !== epoch) return;
+              if (isStale()) return;
               if (!status.isLoaded) return;
               if (status.didJustFinish) {
                 sound.unloadAsync().catch(() => {});
-                currentSoundRef.current = null;
+                if (currentSoundRef.current === sound) {
+                  currentSoundRef.current = null;
+                }
                 finish();
               }
             });
@@ -298,8 +349,13 @@ export default function App() {
           return;
         }
 
+        if (isStale()) {
+          release();
+          return;
+        }
+
         await new Promise<void>((resolve) => {
-          const finish = () => settle(resolve);
+          const finish = () => settle(resolve, finish);
           spokenPlaybackEndRef.current = finish;
           Speech.speak(spokenText, {
             language: 'en-US',
@@ -311,10 +367,10 @@ export default function App() {
           });
         });
       } catch (err) {
-        if (playbackEpochRef.current !== epoch) return;
+        if (isStale()) return;
         console.warn('Audio fallback triggered:', err);
         await new Promise<void>((resolve) => {
-          const finish = () => settle(resolve);
+          const finish = () => settle(resolve, finish);
           spokenPlaybackEndRef.current = finish;
           Speech.speak(spokenText, {
             language: 'en-US',
@@ -327,7 +383,7 @@ export default function App() {
         });
       }
     },
-    []
+    [awaitPlaybackGate]
   );
 
   async function playAudioWithFallback(phraseId: string, spokenText: string, speed: 'fast' | 'slow') {
@@ -339,40 +395,60 @@ export default function App() {
   const playLearnerRecordingInternal = useCallback(
     async (shadowSequence?: number): Promise<void> => {
       if (!learnerAudioUri) return;
+
+      await awaitPlaybackGate();
       if (shadowSequence !== undefined && shadowSequenceRef.current !== shadowSequence) return;
 
       const epoch = playbackEpochRef.current;
+      const isStale = () => playbackEpochRef.current !== epoch;
+
       await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      if (isStale()) return;
+
       setIsPlayingLearnerAudio(true);
 
       try {
-        if (learnerSoundRef.current) {
-          await learnerSoundRef.current.unloadAsync().catch(() => {});
-          learnerSoundRef.current = null;
+        const existing = learnerSoundRef.current;
+        if (existing) {
+          await existing.unloadAsync().catch(() => {});
+          if (learnerSoundRef.current === existing) {
+            learnerSoundRef.current = null;
+          }
         }
 
         await Audio.setAudioModeAsync({
           playsInSilentModeIOS: true,
           allowsRecordingIOS: false,
         });
+        if (isStale()) {
+          setIsPlayingLearnerAudio(false);
+          return;
+        }
 
         const { sound } = await Audio.Sound.createAsync({ uri: learnerAudioUri }, { shouldPlay: true });
+        if (isStale()) {
+          await sound.unloadAsync().catch(() => {});
+          setIsPlayingLearnerAudio(false);
+          return;
+        }
         learnerSoundRef.current = sound;
 
         await new Promise<void>((resolve) => {
           const finish = () => {
-            if (playbackEpochRef.current !== epoch) {
-              resolve();
-              return;
+            if (!isStale()) {
+              if (learnerPlaybackEndRef.current === finish) {
+                learnerPlaybackEndRef.current = null;
+              }
+              if (learnerSoundRef.current === sound) {
+                learnerSoundRef.current = null;
+              }
+              setIsPlayingLearnerAudio(false);
             }
-            learnerPlaybackEndRef.current = null;
-            learnerSoundRef.current = null;
-            setIsPlayingLearnerAudio(false);
             resolve();
           };
           learnerPlaybackEndRef.current = finish;
           sound.setOnPlaybackStatusUpdate((status) => {
-            if (playbackEpochRef.current !== epoch) return;
+            if (isStale()) return;
             if (status.isLoaded && status.didJustFinish) {
               sound.unloadAsync().catch(() => {});
               finish();
@@ -381,10 +457,12 @@ export default function App() {
         });
       } catch (err) {
         console.error('Failed to play user recording:', err);
-        setIsPlayingLearnerAudio(false);
+        if (!isStale()) {
+          setIsPlayingLearnerAudio(false);
+        }
       }
     },
-    [learnerAudioUri]
+    [learnerAudioUri, awaitPlaybackGate]
   );
 
   // 6. User Recording Playback (Self-Correction Loop)
@@ -825,7 +903,7 @@ export default function App() {
                       <Text style={styles.phoneticText}>{currentPhrase.phonetic}</Text>
                     ) : (
                       <Text style={styles.phoneticText}>
-                        Phonetic guide shown for the casual reduction — switch to Casual for /{currentPhrase.phonetic.replace(/\//g, '')}/.
+                        IPA shown for the casual line ({currentPhrase.phonetic}). Select Casual to match this phrase.
                       </Text>
                     )}
 
