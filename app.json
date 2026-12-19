@@ -1,0 +1,55 @@
+{
+  "expo": {
+    "name": "SpeakEZ",
+    "slug": "speakez-mobile",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "splash": {
+      "resizeMode": "contain",
+      "backgroundColor": "#0f2b48"
+    },
+    "updates": {
+      "checkAutomatically": "ON_LOAD",
+      "fallbackToCacheTimeout": 0
+    },
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.speakez.mobile",
+      "infoPlist": {
+        "NSMicrophoneUsageDescription": "SpeakEZ requires microphone access so you can record yourself, evaluate connected speech rhythm, and compare against native models.",
+        "UIBackgroundModes": [
+          "audio"
+        ]
+      }
+    },
+    "android": {
+      "package": "com.speakez.mobile",
+      "adaptiveIcon": {
+        "backgroundColor": "#0f2b48"
+      },
+      "permissions": [
+        "android.permission.RECORD_AUDIO",
+        "android.permission.MODIFY_AUDIO_SETTINGS"
+      ]
+    },
+    "plugins": [
+      [
+        "expo-av",
+        {
+          "microphonePermission": "SpeakEZ requires microphone access to record and evaluate speech reductions."
+        }
+      ],
+      [
+        "expo-speech-recognition",
+        {
+          "microphonePermission": "SpeakEZ uses the microphone for practice recordings and on-device speech recognition.",
+          "speechRecognitionPermission": "SpeakEZ transcribes your practice on-device to score connected-speech reductions offline."
+        }
+      ]
+    ]
+  }
+}
