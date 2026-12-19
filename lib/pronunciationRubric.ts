@@ -109,16 +109,55 @@ function tokenMatchStatus(expected: string, pool: Map<string, number>): WordHigh
   return 'miss';
 }
 
+function displayTokens(text: string): string[] {
+  return squash(text)
+    .split(/\s+/)
+    .map((w) => w.replace(/^'+|'+$/g, ''))
+    .filter(Boolean);
+}
+
+/** Map practiced-line words to reduction match tokens (merge labels when aliases collapse words). */
+function highlightUnits(line: string): { label: string; matchToken: string }[] {
+  const words = displayTokens(line);
+  const matchTokens = reductionTokens(line);
+  if (words.length === 0) return [];
+  if (words.length === matchTokens.length) {
+    return words.map((label, i) => ({ label, matchToken: matchTokens[i]! }));
+  }
+
+  const units: { label: string; matchToken: string }[] = [];
+  let wi = 0;
+  for (const mt of matchTokens) {
+    const labelParts: string[] = [];
+    while (wi < words.length) {
+      labelParts.push(words[wi]!);
+      wi += 1;
+      const reduced = reductionTokens(labelParts.join(' ')).join(' ');
+      if (reduced === mt) break;
+      if (labelParts.length >= 4) break;
+    }
+    units.push({
+      label: labelParts.join(' ') || mt,
+      matchToken: mt,
+    });
+  }
+  while (wi < words.length) {
+    const w = words[wi]!;
+    wi += 1;
+    units.push({ label: w, matchToken: reductionTokens(w)[0] ?? w });
+  }
+  return units;
+}
+
 export function buildWordHighlights(primaryLine: string, transcript: string): WordHighlight[] {
-  const expected = reductionTokens(primaryLine);
   const pool = new Map<string, number>();
   for (const t of reductionTokens(transcript)) {
     pool.set(t, (pool.get(t) ?? 0) + 1);
   }
 
-  return expected.map((token) => ({
-    word: token,
-    status: tokenMatchStatus(token, pool),
+  return highlightUnits(primaryLine).map(({ label, matchToken }) => ({
+    word: label,
+    status: tokenMatchStatus(matchToken, pool),
   }));
 }
 
@@ -151,13 +190,34 @@ export interface ReductionEvaluation extends WordMatchResult {
   overArticulated: boolean;
 }
 
+function pickBestVariant(
+  primarySpoken: string,
+  extraVariants: string[],
+  transcript: string
+): { result: WordMatchResult; line: string } {
+  const candidates = [primarySpoken, ...extraVariants.filter((v) => v && v.trim() && v !== primarySpoken)];
+  let bestLine = primarySpoken;
+  let best = scoreVariant(primarySpoken, transcript);
+  for (const variant of candidates.slice(1)) {
+    const scored = scoreVariant(variant, transcript);
+    if (
+      scored.scorePercent > best.scorePercent ||
+      (scored.scorePercent === best.scorePercent && scored.matched > best.matched)
+    ) {
+      best = scored;
+      bestLine = variant;
+    }
+  }
+  return { result: best, line: bestLine };
+}
+
 export function evaluateReductionAttempt(
   primarySpoken: string,
   extraVariants: string[],
   transcript: string
 ): ReductionEvaluation {
-  const best = scoreVariant(primarySpoken, transcript);
-  const wordHighlights = buildWordHighlights(primarySpoken, transcript);
+  const { result: best, line: bestLine } = pickBestVariant(primarySpoken, extraVariants, transcript);
+  const wordHighlights = buildWordHighlights(bestLine, transcript);
 
   const literal = scoreWordMatch(primarySpoken, transcript);
   const overArticulated =
@@ -167,7 +227,7 @@ export function evaluateReductionAttempt(
 
   return {
     ...best,
-    bestVariant: primarySpoken,
+    bestVariant: bestLine,
     wordHighlights,
     overArticulated,
   };

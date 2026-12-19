@@ -369,8 +369,6 @@ function SpeakEZApp() {
           });
           if (playbackEpochRef.current !== epoch) {
             await sound.unloadAsync().catch(() => {});
-            isAudioBusyRef.current = false;
-            setIsPlayingAudio(false);
             return;
           }
           currentSoundRef.current = sound;
