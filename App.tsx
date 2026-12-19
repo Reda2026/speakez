@@ -484,6 +484,13 @@ function SpeakEZApp() {
     setStep(5);
   };
 
+  async function restorePlaybackAudioMode() {
+    await Audio.setAudioModeAsync({
+      allowsRecordingIOS: false,
+      playsInSilentModeIOS: true,
+    }).catch(() => {});
+  }
+
   // 9. Recording Lifecycle with Real Audio Metering
   async function startRecording() {
     if (isFinalizingRecordingRef.current) return;
@@ -545,7 +552,7 @@ function SpeakEZApp() {
       await activeRecording.stopAndUnloadAsync();
       unloadSucceeded = true;
       await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-      await Audio.setAudioModeAsync({ allowsRecordingIOS: false }).catch(() => {});
+      await restorePlaybackAudioMode();
 
       if (feedbackSession !== feedbackSessionRef.current) {
         return;
@@ -609,13 +616,25 @@ function SpeakEZApp() {
       try {
         await activeRecording.stopAndUnloadAsync();
         unloadSucceeded = true;
-        await Audio.setAudioModeAsync({ allowsRecordingIOS: false }).catch(() => {});
+        await restorePlaybackAudioMode();
       } catch (retryErr) {
-        console.warn('Retry stop recording failed; keeping recorder handle for another stop tap:', retryErr);
-        Alert.alert(
-          'Could not finish recording',
-          'Tap stop again to end this take. If it keeps failing, switch cards and try a new phrase.'
-        );
+        console.warn('Retry stop recording failed:', retryErr);
+        await restorePlaybackAudioMode();
+        try {
+          const status = await activeRecording.getStatusAsync();
+          const recorderStillLive = status.isRecording || status.canRecord;
+          if (!recorderStillLive) {
+            unloadSucceeded = true;
+          }
+        } catch {
+          // If status is unavailable, keep the handle so the user can tap stop again.
+        }
+        if (!unloadSucceeded) {
+          Alert.alert(
+            'Could not finish recording',
+            'Tap stop again to end this take. If it keeps failing, switch cards and try a new phrase.'
+          );
+        }
       }
     } finally {
       isFinalizingRecordingRef.current = false;
