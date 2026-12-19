@@ -190,20 +190,35 @@ export interface ReductionEvaluation extends WordMatchResult {
   overArticulated: boolean;
 }
 
+function reductionTokenCount(line: string): number {
+  return reductionTokens(line).length;
+}
+
 function pickBestVariant(
   primarySpoken: string,
   extraVariants: string[],
   transcript: string
 ): { result: WordMatchResult; line: string } {
-  const candidates = [primarySpoken, ...extraVariants.filter((v) => v && v.trim() && v !== primarySpoken)];
+  const variants = extraVariants.filter((v) => v && v.trim() && v !== primarySpoken);
   let bestLine = primarySpoken;
   let best = scoreVariant(primarySpoken, transcript);
-  for (const variant of candidates.slice(1)) {
+  const primaryLen = reductionTokenCount(primarySpoken);
+  const primaryScore = best.scorePercent;
+
+  for (const variant of variants) {
     const scored = scoreVariant(variant, transcript);
-    if (
-      scored.scorePercent > best.scorePercent ||
-      (scored.scorePercent === best.scorePercent && scored.matched > best.matched)
-    ) {
+    const variantLen = reductionTokenCount(variant);
+    if (variantLen < primaryLen && scored.scorePercent > primaryScore) {
+      continue;
+    }
+
+    const betterScore = scored.scorePercent > best.scorePercent;
+    const tieBreak =
+      scored.scorePercent === best.scorePercent &&
+      (scored.matched > best.matched ||
+        (scored.matched === best.matched && variantLen > reductionTokenCount(bestLine)));
+
+    if (betterScore || tieBreak) {
       best = scored;
       bestLine = variant;
     }
@@ -217,11 +232,12 @@ export function evaluateReductionAttempt(
   transcript: string
 ): ReductionEvaluation {
   const { result: best, line: bestLine } = pickBestVariant(primarySpoken, extraVariants, transcript);
-  const wordHighlights = buildWordHighlights(bestLine, transcript);
+  const wordHighlights = buildWordHighlights(primarySpoken, transcript);
 
+  const reducedPrimary = scoreVariant(primarySpoken, transcript);
   const literal = scoreWordMatch(primarySpoken, transcript);
   const overArticulated =
-    literal.scorePercent < best.scorePercent - 12 &&
+    literal.scorePercent < reducedPrimary.scorePercent - 12 &&
     /\b(to|you|and|of)\b/i.test(transcript) &&
     !/\b(t|ya|n)\b/i.test(reductionTokens(transcript).join(' '));
 
