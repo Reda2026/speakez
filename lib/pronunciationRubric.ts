@@ -209,8 +209,7 @@ function bestAcceptableVariantLine(
   for (const variant of variants) {
     const scored = scoreVariant(variant, transcript);
     const variantLen = reductionTokenCount(variant);
-    if (variantLen > primaryLen) continue;
-    if (variantLen < primaryLen && scored.matched < scored.expectedCount) continue;
+    if (variantLen !== primaryLen && scored.matched < scored.expectedCount) continue;
     if (scored.scorePercent > scorePercent) {
       scorePercent = scored.scorePercent;
       bestVariant = variant;
