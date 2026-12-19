@@ -194,36 +194,29 @@ function reductionTokenCount(line: string): number {
   return reductionTokens(line).length;
 }
 
-function pickBestVariant(
+/** Boost score for listed alternates; never let longer expansions outscore the practiced line. */
+function bestAcceptableVariantLine(
   primarySpoken: string,
   extraVariants: string[],
-  transcript: string
-): { result: WordMatchResult; line: string } {
+  transcript: string,
+  primaryScorePercent: number
+): { line: string; scorePercent: number } {
   const variants = extraVariants.filter((v) => v && v.trim() && v !== primarySpoken);
-  let bestLine = primarySpoken;
-  let best = scoreVariant(primarySpoken, transcript);
+  let bestVariant = primarySpoken;
+  let scorePercent = primaryScorePercent;
   const primaryLen = reductionTokenCount(primarySpoken);
-  const primaryScore = best.scorePercent;
 
   for (const variant of variants) {
     const scored = scoreVariant(variant, transcript);
     const variantLen = reductionTokenCount(variant);
-    if (variantLen < primaryLen && scored.scorePercent > primaryScore) {
-      continue;
-    }
-
-    const betterScore = scored.scorePercent > best.scorePercent;
-    const tieBreak =
-      scored.scorePercent === best.scorePercent &&
-      (scored.matched > best.matched ||
-        (scored.matched === best.matched && variantLen > reductionTokenCount(bestLine)));
-
-    if (betterScore || tieBreak) {
-      best = scored;
-      bestLine = variant;
+    if (variantLen > primaryLen) continue;
+    if (variantLen < primaryLen && scored.matched < scored.expectedCount) continue;
+    if (scored.scorePercent > scorePercent) {
+      scorePercent = scored.scorePercent;
+      bestVariant = variant;
     }
   }
-  return { result: best, line: bestLine };
+  return { line: bestVariant, scorePercent };
 }
 
 export function evaluateReductionAttempt(
@@ -231,19 +224,25 @@ export function evaluateReductionAttempt(
   extraVariants: string[],
   transcript: string
 ): ReductionEvaluation {
-  const { result: best, line: bestLine } = pickBestVariant(primarySpoken, extraVariants, transcript);
+  const primaryResult = scoreVariant(primarySpoken, transcript);
   const wordHighlights = buildWordHighlights(primarySpoken, transcript);
+  const { line: bestVariant, scorePercent } = bestAcceptableVariantLine(
+    primarySpoken,
+    extraVariants,
+    transcript,
+    primaryResult.scorePercent
+  );
 
-  const reducedPrimary = scoreVariant(primarySpoken, transcript);
   const literal = scoreWordMatch(primarySpoken, transcript);
   const overArticulated =
-    literal.scorePercent < reducedPrimary.scorePercent - 12 &&
+    literal.scorePercent < primaryResult.scorePercent - 12 &&
     /\b(to|you|and|of)\b/i.test(transcript) &&
     !/\b(t|ya|n)\b/i.test(reductionTokens(transcript).join(' '));
 
   return {
-    ...best,
-    bestVariant: bestLine,
+    ...primaryResult,
+    scorePercent,
+    bestVariant,
     wordHighlights,
     overArticulated,
   };
